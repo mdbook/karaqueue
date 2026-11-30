@@ -16,7 +16,8 @@ requirements:
   image: python:3.12-slim
   script:
     - !reference [.soak-cutoff, script]
-    - if [ "$CI_PIPELINE_SOURCE" = schedule ]; then python ci/lock.py resolve; else python ci/lock.py check; fi
+    # pip download --uploaded-prior-to (the soak cutoff) needs pip 26 or newer.
+    - if [ "$CI_PIPELINE_SOURCE" = schedule ]; then python -m pip install -q --no-cache-dir 'pip>=26,<27' && python ci/lock.py resolve; else python ci/lock.py check; fi
   artifacts:
     paths: [requirements.lock]
     expire_in: never
