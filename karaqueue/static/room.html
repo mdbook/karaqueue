@@ -95,6 +95,14 @@
     </details>
   </section>
   <div id="flash" role="status" aria-live="polite" hidden></div>
+  <section class="monitor" id="monitor" role="dialog" aria-modal="true" aria-labelledby="mon-title" hidden>
+    <div class="bar"><div class="title"><strong id="mon-title"></strong><span id="mon-artist"></span></div>
+      <button type="button" class="close" id="mon-close" aria-label="Close lyrics"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div>
+    <div class="stage" id="mon-stage"></div>
+    <div class="foot"><div class="progress"><i id="mon-progress"></i></div>
+      <div class="meta"><span class="sync off" id="mon-sync">Waiting for your song</span><span id="mon-clock"></span></div>
+      <p class="tip">Turn your phone sideways for bigger words. Your screen stays on while this is open.</p></div>
+  </section>
 </main>
 <script src="/static/kq.js"></script>
 <script>
@@ -205,6 +213,7 @@
 
     renderNow(state);
     if (me) { renderTurn(state); renderMine(); $("my-song-count").textContent = me.songs.length; }
+    renderMonitor(state);
     renderOrder(state);
     firstLoad = false;
     renderTakes();
@@ -297,12 +306,96 @@
     el.dataset.mood = t.mood;
     el.className = "turn" + (t.mood === "up" || t.mood === "sing" ? " live" : "");
     el.replaceChildren(h("h2", {}, t.title), h("p", {}, t.sub));
+    if (t.mood === "up" || t.mood === "sing") el.append(lyricsButton());
     if (changed && (t.mood === "up" || t.mood === "sing")) {
       el.getBoundingClientRect();
       el.classList.add("pop");
       if (navigator.vibrate) navigator.vibrate([70, 50, 70]);
     }
   }
+
+  // ---- Lyrics on your phone: up next, it waits for your song; on your turn it shows the song's
+  // video (the lyrics are in it), muted and following the screens' clock. ----
+  const LYRICS_ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="6" y="2.5" width="12" height="19" rx="2.5"/><path d="M9.5 8h5M9.5 11.5h5M9.5 15h3"/></svg>';
+  let monitorSong = null, wakeLock = null;
+  function lyricsButton() {
+    const b = h("button", { type: "button", class: "lyrics-btn", onclick: openMonitor });
+    b.innerHTML = LYRICS_ICON; // fixed markup, no user text
+    b.append("Show lyrics on my phone");
+    return b;
+  }
+  async function keepAwake() {
+    try { if (navigator.wakeLock && !wakeLock) wakeLock = await navigator.wakeLock.request("screen"); } catch (_) {}
+    if (wakeLock) wakeLock.onrelease = () => { wakeLock = null; };
+  }
+  function openMonitor() {
+    $("monitor").hidden = false;
+    document.body.classList.add("monitor-open");
+    keepAwake();
+    renderMonitor(lastState);
+    $("mon-close").focus();
+  }
+  function closeMonitor() {
+    if ($("monitor").hidden) return;
+    $("monitor").hidden = true;
+    document.body.classList.remove("monitor-open");
+    $("mon-stage").replaceChildren(); // stops the video
+    monitorSong = null;
+    if (wakeLock) wakeLock.release().catch(() => {});
+    const back = document.querySelector("#turn .lyrics-btn");
+    if (back) back.focus();
+  }
+  $("mon-close").onclick = closeMonitor;
+  $("monitor").addEventListener("keydown", (e) => { if (e.key === "Escape") closeMonitor(); });
+  // The phone's screen lock drops the wake lock; ask again when the page comes back.
+  document.addEventListener("visibilitychange", () => { if (!document.hidden && !$("monitor").hidden) keepAwake(); });
+
+  function renderMonitor(state) {
+    if ($("monitor").hidden || !state) return;
+    const mood = me ? describeTurn(state).mood : null;
+    const np = state.now_playing;
+    if (mood === "sing") {
+      $("mon-title").textContent = np.title;
+      $("mon-artist").textContent = np.artist || "";
+      if (monitorSong === null) {
+        $("mon-stage").replaceChildren(h("iframe", { class: "video", src: "/r/" + code + "/screen?monitor=1",
+          title: "Lyrics for " + np.title, allow: "autoplay" }));
+      }
+      monitorSong = np.id;
+      return;
+    }
+    if (monitorSong !== null) {
+      closeMonitor();
+      if (me) flash("That's a wrap. Nice one, " + me.name + "!", "ok");
+      return;
+    }
+    if (mood !== "up") return closeMonitor();
+    const next = me.songs[0];
+    $("mon-title").textContent = next ? next.title : "";
+    $("mon-artist").textContent = next && next.artist || "";
+    if (!$("mon-stage").querySelector(".waiting")) {
+      $("mon-stage").replaceChildren(h("div", { class: "waiting" }, h("strong", {}, "Lyrics will appear here"),
+        h("span", {}, "As soon as your song starts. Keep this open.")));
+      $("mon-progress").style.transform = "scaleX(0)";
+      $("mon-clock").textContent = "";
+      setSync("Waiting for your song", false);
+    }
+  }
+  function setSync(text, ok) {
+    $("mon-sync").textContent = text;
+    $("mon-sync").classList.toggle("off", !ok);
+  }
+  const clockText = (t) => Math.floor(t / 60) + ":" + String(Math.floor(t % 60)).padStart(2, "0");
+  addEventListener("message", (e) => {
+    const m = e.data;
+    if (e.origin !== location.origin || !m || m.kq !== "monitor" || monitorSong === null) return;
+    const d = m.duration, t = m.time;
+    $("mon-progress").style.transform = "scaleX(" + (d && t != null ? Math.min(1, t / d).toFixed(4) : 0) + ")";
+    $("mon-clock").textContent = d && t != null ? clockText(t) + " / " + clockText(d) : "";
+    if (m.state === "idle") setSync("Getting the song ready", false);
+    else if (m.inStep) setSync("In step with the TV", true);
+    else setSync(m.heard ? "Catching up with the TV" : "Looking for the TV", false);
+  });
 
   function renderMine() {
     const rows = me.songs.map((song, i) => {

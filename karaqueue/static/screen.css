@@ -413,3 +413,7 @@ body.screen.still .screen-theme { opacity: 0; pointer-events: none; }body.screen
 #rotation li.next .meta { color: var(--accent); }#rotation li.next { border-bottom: 1px solid var(--line); margin-bottom: 1vmin; }
 [data-layout="queue"] #now { padding: 3vmin; border-left: .5vmin solid var(--accent); background: var(--surface); border-radius: 0 20px 20px 0; }
 [data-layout="splash"] #room-name { color: var(--text); }[data-layout="splash"] #join-scan { color: var(--accent); }
+
+/* A singer's phone showing the lyrics: just the picture. No name badge, theme menu or progress line
+   (the singer page around it has its own), and no name banner over where the lyrics usually are. */
+.monitor #badge, .monitor #ident, .monitor .screen-theme, .monitor #bar, .monitor #now, .monitor #next { display: none; }

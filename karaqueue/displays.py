@@ -142,6 +142,7 @@ class Hub:
         self.uploaded: Dict[str, Set[tuple]] = {}
         # room code -> host sockets showing mic meters. Screens send levels only while there's one.
         self.watchers: Dict[str, Set[WebSocket]] = {}
+        self.monitors: Dict[str, Set[WebSocket]] = {}  # singers' phones showing the lyrics, by room
 
     async def send(self, code: str, message: dict) -> None:
         # All at once, so one slow phone doesn't hold up everyone else's update.
@@ -167,6 +168,7 @@ class Hub:
         self.rooms.get(code, set()).discard(ws)
         if ws in self.watchers.get(code, set()):
             await self._watch(code, ws, False)
+        self.monitors.get(code, set()).discard(ws)
         room = self.displays.get(code, {})
         leader = self.leader(code)
         for display_id, display in list(room.items()):
@@ -358,6 +360,15 @@ class Hub:
             on = message.get("on") is not False
             if not on or await asyncio.to_thread(self.store.is_host, code, host):
                 await self._watch(code, ws, on)
+        elif kind == "monitor":
+            # A singer's phone showing the song's video, muted, in step with the screens. Anyone
+            # signed in to the room may follow the clock; it says no more than the room page does.
+            token = message.get("token") if isinstance(message.get("token"), str) else None
+            try:
+                await asyncio.to_thread(self.store.auth, code, token)
+            except Error:  # not signed in, or the room just ended
+                return
+            self.monitors.setdefault(code, set()).add(ws)
         elif kind == "levels":
             # A screen's mics, about ten times a second: [average, peak] dB per mic, or null for one
             # that isn't open. Passed straight to the watching hosts, never stored.
@@ -397,6 +408,10 @@ class Hub:
             for display_id, display in list(room.items()):
                 if display_id != sender:
                     await _try_send(display["ws"], clock)
+            if sender == self.leader(code):
+                for monitor in list(self.monitors.get(code, ())):
+                    if not await _try_send(monitor, clock):
+                        self.monitors.get(code, set()).discard(monitor)
 
     def claim_upload(self, code: str, display_id: str, upload: str, song: int) -> None:
         """Check a screen may save a recording of `song`, and hold that spot: each screen saves

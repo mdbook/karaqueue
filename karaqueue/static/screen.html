@@ -74,17 +74,20 @@
   // It keeps the id the host page gave it and leaves this browser's screen identity alone.
   const params = new URLSearchParams(location.search);
   const panel = validId(params.get("panel")) ? params.get("panel") : null;
-  let displayId = panel || sessionStorage.getItem("kq:display");
+  // ?monitor=1: a singer's phone showing the lyrics (room.html). It plays muted, follows the show's
+  // clock and never joins as a screen, so it can't move the show along or appear in the host's list.
+  const monitor = params.get("monitor") === "1";
+  if (monitor) body.classList.add("monitor");
+  let displayId = panel || (monitor ? hex(12) : sessionStorage.getItem("kq:display"));
   if (!validId(displayId)) {
     const last = localStorage.getItem("kq:display:last");
     const beat = Number(localStorage.getItem("kq:display:beat:" + last)) || 0;
     displayId = validId(last) && Date.now() - beat > 5000 ? last : hex(12);
     sessionStorage.setItem("kq:display", displayId);
   }
-  if (!panel) localStorage.setItem("kq:display:last", displayId);
+  if (!panel && !monitor) localStorage.setItem("kq:display:last", displayId);
   const heartbeat = () => localStorage.setItem("kq:display:beat:" + displayId, String(Date.now()));
-  heartbeat();
-  setInterval(heartbeat, 2000);
+  if (!monitor) { heartbeat(); setInterval(heartbeat, 2000); }
   const settingsKey = "kq:display:" + displayId;
   const saved = JSON.parse(localStorage.getItem(settingsKey) || "null") || {};
   const letters = "ABCDEFGHJKLMNPQRSTUVWXYZ";
@@ -92,9 +95,9 @@
     id: displayId,
     name: panel ? "Host page" : cleanName(params.get("name")) || cleanName(saved.name)
       || "Screen " + Array.from(randomBytes(2), (b) => letters[b % letters.length]).join(""),
-    layout: panel ? "video" : LAYOUTS.includes(saved.layout) ? saved.layout : "split",
+    layout: panel || monitor ? "video" : LAYOUTS.includes(saved.layout) ? saved.layout : "split",
     volume: Number.isFinite(saved.volume) ? saved.volume : 100,
-    muted: !!saved.muted,
+    muted: !!saved.muted || monitor,
     sink: typeof saved.sink === "string" ? saved.sink : "",
     mic: !!saved.mic,
     mic_volume: Number.isFinite(saved.mic_volume) ? saved.mic_volume : 80,
@@ -105,12 +108,15 @@
     mics: Array.isArray(saved.mics) ? saved.mics.slice(0, 4) : [],
     record: !!saved.record,
   };
-  const persist = () => localStorage.setItem(settingsKey, JSON.stringify(display));
+  const persist = () => { if (!monitor) localStorage.setItem(settingsKey, JSON.stringify(display)); };
   persist();
 
   // ---- The room socket: say hello on every connect, report status, obey commands. ----
   let sock = null;
-  const send = (msg) => { if (sock && sock.readyState === 1) sock.send(JSON.stringify(msg)); };
+  const send = (msg) => {
+    if (monitor && msg.type !== "monitor") return; // a lyrics view only listens
+    if (sock && sock.readyState === 1) sock.send(JSON.stringify(msg));
+  };
   // A screen joins with the host's token when this browser is the host's (the host page's own
   // sound screen, or a screen opened on the host's laptop), or with the key the host gave it
   // when they let it in. Otherwise it waits, showing a code, until the host lets it in.
@@ -668,7 +674,9 @@
   }
   setInterval(sendClock, 1000);
 
+  let drift = null, clockAt = 0; // how far off the leader this page was at its last clock, for the lyrics view
   function onClock(msg) {
+    if (monitor) leaderId = msg.display; // the server only sends a lyrics view the leader's clock
     // Sound can come from a Queue or Join screen without a playback clock of its own.
     if (msg.display === soundFrom()) soundSince = performance.now();
     checkFollowing();
@@ -677,6 +685,7 @@
     if (!deck || !np || msg.song !== np.id || loadedSong !== np.id || !body.classList.contains("has-video")
         || (deck === youtube && !player)) return;
     const mine = deck.state();
+    if (msg.time != null) { drift = Math.abs(deck.time() - msg.time); clockAt = performance.now(); }
     if (msg.state === "playing" && mine === "paused") deck.play();
     else if (msg.state === "paused" && mine === "playing") deck.pause();
     // Nudge only when it's clearly off, and give a seek time to land before judging again.
@@ -737,6 +746,7 @@
   // browser, otherwise as a screen the host let in. Either way it names the song that ended, so
   // the server ignores it if the show already moved on and two screens can't double-skip.
   const finished = act(async () => {
+    if (monitor) return;
     if (rec) { doneSong = rec.song; stopRecording(true); }
     if (loadedSong === null) return;
     const ended = loadedSong;
@@ -778,6 +788,15 @@
     }
     body.classList.toggle("quiet", !!quiet);
   }, 1000);
+
+  // The lyrics view tells the singer page around it where the song is and whether it's in step.
+  if (monitor) setInterval(() => {
+    const active = deck && body.classList.contains("has-video") && !(deck === youtube && !player);
+    parent.postMessage({ kq: "monitor", song: loadedSong, state: active ? deck.state() : "idle",
+      time: active ? deck.time() : null, duration: active ? deck.duration() : null,
+      heard: performance.now() - clockAt < 4000,
+      inStep: drift !== null && drift < 1 && performance.now() - clockAt < 4000 }, location.origin);
+  }, 250);
 
   // ---- Drawing the room. ----
   let state = null, wipedSong = null;
@@ -862,7 +881,8 @@
         : [h("img", { class: "mark", src: "/static/KaraQueue-Icon.png", alt: "" })];
     } else {
       empty = np ? [name("big"), songLine(np), gettingNote] : [h("div", { class: "big" }, idle), h("div", { class: "song" }, idleSub)];
-      if (layout === "video" && np) {
+      if (monitor && np && !gettingNote && !np.media && !np.file) empty.push(h("div", { class: "note" }, "No video for this one, so it's all you."));
+      if (layout === "video" && np && !monitor) {
         empty.push(h("div", { class: "then" }, s.up_next ? s.up_next.singer + " is up next" : "Nobody's next yet"));
       }
     }
@@ -914,9 +934,9 @@
 
   // ---- The tap-to-start overlay, identify, the name badge, full screen. ----
   // The host page's own click is the tap for its hidden sound screen.
-  let interacted = !!panel;
+  let interacted = !!panel || monitor; // a lyrics view plays muted, so it needs no tap
   const startEl = $("start");
-  if (panel) startEl.classList.add("gone");
+  if (panel || monitor) startEl.classList.add("gone");
 
   const START = {
     start: ["Tap to start", "Tap to turn on sound and go full screen. Your next great performance starts here."],
@@ -991,7 +1011,11 @@
   showBadge(6000);
 
   live(refresh, {
-    onopen: (ws) => { sock = ws; hello(); report(); reportOutputs(); applyMic(); },
+    onopen: (ws) => {
+      sock = ws;
+      if (monitor) return send({ type: "monitor", token: (keys.get(code + ":singer") || keys.get(code) || {}).token });
+      hello(); report(); reportOutputs(); applyMic();
+    },
     onmessage: (msg) => {
       if (msg.type === "command") onCommand(msg);
       else if (msg.type === "clock") onClock(msg);

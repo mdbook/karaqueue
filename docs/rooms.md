@@ -19,6 +19,8 @@ That gives you a few nice properties without anyone having to referee:
 
 Guests see where they are on their phone ("You're 5th in line") and the big screen shows who's up next.
 
+When you're up next or singing, Show lyrics on my phone turns your phone into a singer's monitor. Up next, it waits for your song. Once your song starts, it shows the song's video (the lyrics are in it), muted and kept in step with the big screen, and the screen stays on while it's open (browsers allow that over https). Turn the phone sideways for bigger words. It closes by itself when your song ends. A song with no video has no lyrics to show, so it says so. It follows the screen with the song's video, so with no screen playing video it plays on its own and says it's looking for the TV.
+
 ![A guest's phone: their place in line, who's singing, and who's coming up](screenshots/phone-queue.png)
 
 ## What the host can do

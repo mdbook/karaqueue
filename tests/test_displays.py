@@ -186,7 +186,7 @@ def test_screen_reuses_clock_sync_without_muting_default_followers():
 const assert = require("assert/strict");
 let now = 10000, pos = 1, status = "playing", muted = null, mics = 0, micActive = true, clocks = [];
 const performance = { now: () => now }, setInterval = () => {};
-let displayId = "second-screen", hasVideo = true;
+let displayId = "second-screen", hasVideo = true, monitor = false;
 const display = { volume: 80, muted: false, mic: true };
 const state = { now_playing: { id: 7 } }, loadedSong = 7, interacted = true;
 const body = { classList: { contains: () => hasVideo } }, youtube = {}, player = null;
@@ -301,4 +301,33 @@ def test_mic_levels_go_only_to_watching_hosts_and_screens_send_them_only_while_w
         await hub.receive(code, watcher, {"type": "watch", "host": host})
         await hub.disconnect(code, watcher)
         assert screen.messages[-1] == {"type": "meters", "on": False}
+    asyncio.run(check())
+
+
+def test_a_singers_phone_follows_the_leading_screens_clock_for_its_lyrics_view():
+    async def check():
+        hub, code, host = room()
+        leader = await admit(hub, code, host, "tv-screen")
+        follower = await admit(hub, code, host, "second-screen")
+        singer = hub.store.join(code, "Maya", None, False)["token"]
+        phone, stranger = Socket(), Socket()
+        for ws in (phone, stranger):
+            hub.connect(code, ws)
+        await hub.receive(code, stranger, {"type": "monitor", "token": "not-a-key"})
+        await hub.receive(code, stranger, {"type": "monitor"})
+        await hub.receive(code, phone, {"type": "monitor", "token": singer})
+
+        clock = {"type": "clock", "song": 3, "state": "playing", "time": 12.0}
+        await hub.receive(code, follower, clock)  # only the leader's clock counts
+        assert phone.messages == []
+        await hub.receive(code, leader, clock)
+        assert phone.messages == [{**clock, "display": "tv-screen"}]
+        assert stranger.messages == []
+
+        # The phone can't steer anything, and is forgotten when it goes.
+        await hub.receive(code, phone, clock)
+        assert follower.messages[-1] == {**clock, "display": "tv-screen"}
+        await hub.disconnect(code, phone)
+        await hub.receive(code, leader, clock)
+        assert len(phone.messages) == 1
     asyncio.run(check())
