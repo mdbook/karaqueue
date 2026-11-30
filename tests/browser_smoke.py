@@ -144,18 +144,20 @@ def run_checks(base_url, output):
         host.locator("#limit").press("Tab")
         expect(host.locator("#limit-note")).to_have_text("Just for this room.")
         shot(host, "host-settings")
-        # Guest preview must preserve the host credential and never offer a singer sign-in.
+        # The host's own browser gets the singer page from the join link and can sign up,
+        # with the singer key kept apart from the host key.
         preview = host_context.new_page()
         track(preview)
-        preview.goto(BASE + "/r/" + code + "?guest=1")
-        expect(preview.locator("#whoami")).to_contain_text("previewing")
-        expect(preview.locator("#join-card")).to_be_hidden()
-        assert (
-            preview.evaluate(
-                'room => JSON.parse(localStorage.getItem("kq:"+room)).role', code
-            )
-            == "host"
-        )
+        preview.goto(BASE + "/r/" + code)
+        expect(preview.locator("#whoami")).to_contain_text("hosting this room")
+        expect(preview.locator("#join-card")).to_be_visible()
+        preview.locator("#name").fill("Host Singer")
+        preview.locator("#join button").click()
+        expect(preview.locator("#whoami")).to_contain_text("signed in as Host Singer")
+        roles = preview.evaluate(
+            'room => [localStorage.getItem("kq:"+room), localStorage.getItem("kq:"+room+":singer")]'
+            '.map(v => JSON.parse(v).role)', code)
+        assert roles == ["host", "singer"], roles
         preview.close()
         # The screen registers and responds to the host's layout controls.
         tv = host_context.new_page()

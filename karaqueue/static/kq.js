@@ -10,6 +10,9 @@ const keys = {
   set: (room, value) => localStorage.setItem("kq:" + room, JSON.stringify(value)),
   drop: (room) => localStorage.removeItem("kq:" + room),
 };
+// The saved key api() sends. A browser hosting a room can sing in it too, so the singer
+// page keeps its key in a slot of its own then (room.html sets this).
+let keySlot = code;
 
 // The callback leaves only a marker in the URL. A short-lived HttpOnly cookie binds the
 // handoff to this browser, so copying a link can't sign another browser into your account.
@@ -26,7 +29,7 @@ async function receiveOIDC() {
 }
 
 async function api(method, path, body) {
-  const saved = keys.get(code);
+  const saved = keys.get(keySlot);
   const headers = { "Content-Type": "application/json" };
   if (saved) headers.Authorization = "Bearer " + saved.token;
   let res;

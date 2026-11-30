@@ -99,6 +99,9 @@
 <script src="/static/kq.js"></script>
 <script>
   const $ = (id) => document.getElementById(id);
+  // A host who scans the join code can sign up too, without losing the host key.
+  const hosting = (keys.get(code) || {}).role === "host";
+  if (hosting) keySlot = code + ":singer";
   let me = null;
   let youtube = false, library = false, recordings = false;
   let server = { youtube: false, library: false }; // what /api/config says is set up
@@ -174,20 +177,13 @@
     $("room-code").textContent = state.code;
 
     await claimFromLink();
-    const saved = keys.get(code);
+    const saved = keys.get(keySlot);
     me = null;
     if (saved) {
       try { me = await api("GET", "/rooms/" + code + "/me"); }
-      catch (e) { if (e.status === 401) keys.drop(code); else throw e; }
+      catch (e) { if (e.status === 401) keys.drop(keySlot); else throw e; }
     }
-    if (me && me.role === "host" && new URLSearchParams(location.search).get("guest") !== "1") { location.href = "/r/" + code + "/host"; return; }
-
-    if (me && me.role === "host") {
-      me = null;
-      $("join-card").hidden = true;
-      $("whoami").textContent = "You're previewing the guest experience. Join from another browser to sing.";
-      $("whoami").hidden = false;
-    } else $("join-card").hidden = !!me;
+    $("join-card").hidden = !!me;
     const acct = account.get();
     $("join").hidden = !!acct;
     $("account-box").hidden = !!acct;
@@ -203,8 +199,9 @@
     $("request").hidden = state.paused;
     applySearch();
     const who = $("whoami");
-    who.hidden = !me && !(saved && saved.role === "host");
-    if (me) who.textContent = "You're signed in as " + me.name + " on this device.";
+    who.hidden = !me && !hosting;
+    who.replaceChildren(me ? "You're signed in as " + me.name + " on this device." : "You're hosting this room too.");
+    if (hosting) who.append(" ", h("a", { href: "/r/" + code + "/host" }, "Open the host page"));
 
     renderNow(state);
     if (me) { renderTurn(state); renderMine(); $("my-song-count").textContent = me.songs.length; }
@@ -231,7 +228,7 @@
   // The file needs your key, so fetch it and hand the browser a local copy to save.
   async function download(take) {
     const res = await fetch("/api/rooms/" + code + "/recordings/" + take.id + "/file",
-      { headers: { Authorization: "Bearer " + keys.get(code).token } });
+      { headers: { Authorization: "Bearer " + keys.get(keySlot).token } });
     if (!res.ok) throw new Error("Couldn't get that recording. Try again in a moment.");
     const name = (res.headers.get("content-disposition") || "").match(/filename="?([^";]+)"?/);
     const url = URL.createObjectURL(await res.blob());
@@ -365,7 +362,7 @@
   async function joinWithAccount() {
     try {
       const res = await api("POST", "/rooms/" + code + "/singers", { guest: account.get().token });
-      keys.set(code, { role: "singer", token: res.token });
+      keys.set(keySlot, { role: "singer", token: res.token });
     } catch (e) {
       if (e.status === 401) account.drop();
       throw e;
@@ -402,18 +399,13 @@
     const claim = new URLSearchParams(location.hash.slice(1)).get("claim");
     if (!claim) return;
     history.replaceState(null, "", location.pathname + location.search);
-    const saved = keys.get(code);
-    if (saved && saved.role === "host") {
-      flash("This browser is hosting the room. Open that link on the singer's phone.");
-      return;
-    }
-    if (saved) {
+    if (keys.get(keySlot)) {
       const now = await api("GET", "/rooms/" + code + "/me").catch(() => null);
       if (now && now.name && !confirm("This phone is in the room as " + now.name + ". Switch it to the singer on this link?")) return;
     }
     try {
       const res = await api("POST", "/rooms/" + code + "/claim", { claim });
-      keys.set(code, { role: "singer", token: res.token });
+      keys.set(keySlot, { role: "singer", token: res.token });
       flash("You're in as " + res.name, "ok");
     } catch (e) {
       flash(e.message);
@@ -440,7 +432,7 @@
     button.disabled = true;
     try {
       const res = await api("POST", "/rooms/" + code + "/singers", { name: $("name").value });
-      keys.set(code, { role: "singer", token: res.token });
+      keys.set(keySlot, { role: "singer", token: res.token });
       await refresh();
     } finally {
       button.disabled = false;

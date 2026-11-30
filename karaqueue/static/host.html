@@ -1252,7 +1252,7 @@
   });
   addEventListener("hashchange", () => switchView(location.hash.slice(1)));
   switchView(location.hash.slice(1));
-  $("guest-view").href = "/r/" + code + "?guest=1";
+  $("guest-view").href = "/r/" + code;
   $("copy-guest").onclick = act(async () => { await copyText(guestUrl); flash("Guest link copied", "ok"); });
   loadJoinInfo().then(findLaunchers);
   loadConfig();
