@@ -8,7 +8,7 @@ Follow the [README quick start](../README.md#quick-start): install Docker with C
 
 Keep `.env` next to `compose.yaml`, even if it is empty. The file is required, but every setting in it is optional. Compose uses the simple `env_file` syntax, so it does not need Compose 2.24's optional-file support.
 
-Compose builds locally and includes ffmpeg and yt-dlp. No public image is published by this repo's GitHub workflow yet; this is not a registry-only install. Your songs go in `./songs` (or change the mount in [`compose.yaml`](../compose.yaml)). The database, recordings and downloaded songs live in the `karaqueue-data` volume. The library, downloads and recordings folders are enabled by default in Compose; override their `KARAQUEUE_` settings in `.env` if needed.
+Compose builds locally and includes ffmpeg and yt-dlp. This repo's GitHub workflow doesn't publish a public image yet, so you can't install from a registry alone. Your songs go in `./songs` (or change the mount in [`compose.yaml`](../compose.yaml)). The database, recordings and downloaded songs live in the `karaqueue-data` volume. The library, downloads and recordings folders are enabled by default in Compose; override their `KARAQUEUE_` settings in `.env` if needed.
 
 Open `http://localhost:8000` and sign in with the admin password, leaving the name empty. If you left the password unset, see [The first time](#the-first-time).
 

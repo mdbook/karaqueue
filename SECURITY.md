@@ -1,6 +1,6 @@
 # Security
 
-KaraQueue is meant to be safe to put on the internet for a party: guests get in with a room code, but they can't take over the TV, read the server's files, or get into the admin page. If you find a way around any of that, I'd really like to know.
+KaraQueue is meant to be safe to put on the internet for a party: guests get in with a room code, but they can't take over the TV, read the server's files, or get into the admin page. If you find a way around any of that, I want to know.
 
 ## Reporting a problem
 
