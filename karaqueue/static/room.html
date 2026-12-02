@@ -35,7 +35,7 @@
     </div>
     <details class="account" id="account-box">
       <summary>Sign in, or make an account</summary>
-      <p class="muted small">An account gets you back to your spot and your songs from any phone, in any room. No email needed.</p>
+      <p class="muted small" id="account-blurb">An account gets you back to your spot and your songs from any phone, in any room. No email needed.</p>
       <form id="account">
         <label for="account-name">Name</label><input id="account-name" autocomplete="username" autocapitalize="words" required>
         <label for="account-pass">Password</label><input id="account-pass" type="password" autocomplete="current-password" minlength="8" required>
@@ -180,6 +180,9 @@
       throw e;
     }
     lastState = state;
+    ownAccounts = state.own_accounts;
+    if (ownAccounts) $("account-blurb").replaceChildren("An account gets you back to your spot and your songs from any phone. No email needed. Accounts here are just for ",
+      h("strong", {}, state.name), ", so one from another room on this server won't work.");
     document.title = state.name + " | KaraQueue";
     $("room-name").textContent = state.name;
     $("room-code").textContent = state.code;
@@ -445,11 +448,14 @@
     refresh();
   }
 
-  // An optional guest account, kept on this device, that finds your spot in any room.
+  // An optional guest account, kept on this device, that finds your spot in any room. A room with
+  // its own accounts keeps its own slot, so it never trades places with the server-wide one.
+  let ownAccounts = false;
+  const accountSlot = () => ownAccounts ? "kq:guest:" + code.toUpperCase() : "kq:guest";
   const account = {
-    get: () => { try { return JSON.parse(localStorage.getItem("kq:guest") || "null"); } catch (_) { return null; } },
-    set: (value) => localStorage.setItem("kq:guest", JSON.stringify(value)),
-    drop: () => localStorage.removeItem("kq:guest"),
+    get: () => { try { return JSON.parse(localStorage.getItem(accountSlot()) || "null"); } catch (_) { return null; } },
+    set: (value) => localStorage.setItem(accountSlot(), JSON.stringify(value)),
+    drop: () => localStorage.removeItem(accountSlot()),
   };
 
   async function joinWithAccount() {
@@ -479,7 +485,7 @@
     e.preventDefault();
     const making = e.submitter && e.submitter.name === "up";
     const res = await api("POST", making ? "/guests" : "/guests/login",
-      { name: $("account-name").value, password: $("account-pass").value });
+      { name: $("account-name").value, password: $("account-pass").value, room: code });
     account.set({ token: res.token, name: res.name });
     $("account-pass").value = "";
     const tying = !!me;

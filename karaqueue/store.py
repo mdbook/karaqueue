@@ -24,7 +24,9 @@ CREATE TABLE IF NOT EXISTS rooms (
     last_singer_id INTEGER,
     created_at REAL NOT NULL,
     touched_at REAL,
-    owner_id INTEGER REFERENCES users(id) ON DELETE SET NULL  -- the account that started it, if signed in
+    owner_id INTEGER REFERENCES users(id) ON DELETE SET NULL,  -- the account that started it, if signed in
+    night_at REAL,  -- when the current night started, in a kept room
+    own_accounts INTEGER NOT NULL DEFAULT 0  -- guest accounts made here only work here; set when it's made
 );
 CREATE TABLE IF NOT EXISTS singers (
     id INTEGER PRIMARY KEY,
@@ -98,11 +100,12 @@ CREATE TABLE IF NOT EXISTS library_edits (
 );
 CREATE TABLE IF NOT EXISTS guests (
     id INTEGER PRIMARY KEY,
-    name TEXT NOT NULL UNIQUE COLLATE NOCASE,
+    name TEXT NOT NULL COLLATE NOCASE,
     password TEXT NOT NULL,
     disabled INTEGER NOT NULL DEFAULT 0,
     created_at REAL NOT NULL,
-    seen_at REAL
+    seen_at REAL,
+    room_id INTEGER REFERENCES rooms(id) ON DELETE CASCADE  -- an account for one room only; NULL works server-wide
 );
 CREATE TABLE IF NOT EXISTS guest_sessions (
     token_hash TEXT PRIMARY KEY,
@@ -131,7 +134,12 @@ CREATE TABLE IF NOT EXISTS screens (
 """
 # What a room allows guests to do, unless the host changes it.
 # `sound` is the id of the one screen the music, mic and recording happen on; "" means each screen plays its own.
-ROOM_OPTIONS = {"songs_per_singer": None, "youtube": True, "library": True, "sound": "", "gap": 0}  # gap: seconds the screens wait between songs
+ROOM_OPTIONS = {"songs_per_singer": None, "youtube": True, "library": True, "sound": "", "gap": 0,  # gap: seconds the screens wait between songs
+                # A kept room is one a crew comes back to every week: same code, guests stay signed in.
+                # keep_days: days unused before it's deleted, 0 never.
+                # new_night: once it's been quiet new_night_hours, the next visit starts a fresh queue.
+                "keep": False, "keep_days": 90, "new_night": True, "new_night_hours": 12}
+HOST_ONLY = ("sound", "keep", "keep_days", "new_night", "new_night_hours")
 
 DEVICES = 5  # phones one singer can be signed in on at once; the oldest is signed out past that
 OWNED_ROOMS = 50  # rooms an account sees on the home page, newest first
@@ -250,6 +258,28 @@ class Store:
                 self.db.execute("ALTER TABLE host_tokens ADD COLUMN session_hash TEXT "
                                 "REFERENCES staff_sessions(token_hash) ON DELETE CASCADE")
                 self.db.execute("DELETE FROM host_tokens WHERE session_hash IS NULL")
+        # Or these, from before rooms could be kept from week to week.
+        columns = [c[1] for c in self.db.execute("PRAGMA table_info(rooms)")]
+        if "night_at" not in columns:
+            self.db.execute("ALTER TABLE rooms ADD COLUMN night_at REAL")
+        if "own_accounts" not in columns:
+            self.db.execute("ALTER TABLE rooms ADD COLUMN own_accounts INTEGER NOT NULL DEFAULT 0")
+        # Guest names were unique server-wide; now only within the accounts one room has to itself.
+        if "room_id" not in [c[1] for c in self.db.execute("PRAGMA table_info(guests)")]:
+            self.db.commit()
+            self.db.execute("PRAGMA foreign_keys = OFF")
+            try:
+                with self.db:
+                    self.db.execute("BEGIN")
+                    self.db.execute("CREATE TABLE guests_new (id INTEGER PRIMARY KEY, name TEXT NOT NULL COLLATE NOCASE, "
+                                    "password TEXT NOT NULL, disabled INTEGER NOT NULL DEFAULT 0, created_at REAL NOT NULL, "
+                                    "seen_at REAL, room_id INTEGER REFERENCES rooms(id) ON DELETE CASCADE)")
+                    self.db.execute("INSERT INTO guests_new SELECT id, name, password, disabled, created_at, seen_at, NULL FROM guests")
+                    self.db.execute("DROP TABLE guests")
+                    self.db.execute("ALTER TABLE guests_new RENAME TO guests")
+            finally:
+                self.db.execute("PRAGMA foreign_keys = ON")
+        self.db.execute("CREATE UNIQUE INDEX IF NOT EXISTS guests_name ON guests (COALESCE(room_id, 0), name COLLATE NOCASE)")
         # Keep linked accounts with no provider access, without turning them off locally.
         if "'none'" not in self.db.execute("SELECT sql FROM sqlite_master WHERE name = 'users'").fetchone()[0]:
             self.db.commit()
@@ -376,8 +406,10 @@ class Store:
 
     # -- rooms -------------------------------------------------------------------
 
-    def create_room(self, name: str, owner_id: Optional[int] = None) -> dict:
-        """A new room. `owner_id` is the signed-in account starting it, so it can find the room later."""
+    def create_room(self, name: str, owner_id: Optional[int] = None, own_accounts: bool = False) -> dict:
+        """A new room. `owner_id` is the signed-in account starting it, so it can find the room later.
+        With `own_accounts`, guest accounts made in it only work there, and other accounts don't. It
+        can't change later: flipping it would strand everyone's accounts."""
         name = _clean(name, "Room name", self.text_limit)
         token = secrets.token_urlsafe(32)
         with self.lock, self.db:
@@ -387,8 +419,8 @@ class Store:
                     break
             else:
                 raise Error("Couldn't find a free room code, try again", 503)
-            self.db.execute("INSERT INTO rooms (code, name, host_hash, created_at, owner_id) VALUES (?, ?, ?, ?, ?)",
-                            (code, name, _hash(token), time.time(), owner_id))
+            self.db.execute("INSERT INTO rooms (code, name, host_hash, created_at, owner_id, own_accounts) VALUES (?, ?, ?, ?, ?, ?)",
+                            (code, name, _hash(token), time.time(), owner_id, int(own_accounts)))
         return {"code": code, "host_token": token}
 
     def owned_rooms(self, owner_id: Optional[int]) -> list:
@@ -425,13 +457,18 @@ class Store:
         with self.lock, self.db:
             self.db.execute("UPDATE rooms SET touched_at = ? WHERE code = ?", (time.time(), (code or "").upper()))
 
-    def expire(self, before: float, keep=()) -> list:
-        """Delete rooms nobody has changed since `before`, except the codes in `keep`.
+    def expire(self, days: float, keep=()) -> list:
+        """Delete rooms nobody has changed in `days` days (0 or less: never), except the codes in
+        `keep`. A kept room goes by its own days instead (0: never), once cleanup is on at all.
         Returns the deleted codes so the caller can clear out their files."""
+        now = time.time()
         with self.lock, self.db:
-            codes = [r["code"] for r in self.db.execute(
-                "SELECT code FROM rooms WHERE COALESCE(touched_at, created_at) < ?", (before,))
-                if r["code"] not in keep]
+            codes = []
+            for room in self.db.execute("SELECT * FROM rooms"):
+                options = self._options(room)
+                limit = options["keep_days"] if options["keep"] else days
+                if room["code"] not in keep and days > 0 and limit > 0 and (room["touched_at"] or room["created_at"]) < now - limit * 86400:
+                    codes.append(room["code"])
             for code in codes:
                 self._drop_claims(room_id=self._room(code)["id"])
             self.db.executemany("DELETE FROM rooms WHERE code = ?", [(c,) for c in codes])
@@ -458,11 +495,14 @@ class Store:
             options = self._options(room)
             # `limit` is the one in effect: the room's own, or the server's.
             options["limit"] = options["songs_per_singer"] or self.songs_per_singer
-            # Which screen the sound comes from is for the host and the screens only; screens
-            # hear it over their socket.
-            del options["sound"]
+            # Which screen the sound comes from, and how long the room is kept, are for the host
+            # only; screens hear the sound over their socket.
+            for key in HOST_ONLY:
+                del options[key]
             return {"code": room["code"], "name": room["name"], "paused": bool(room["paused"]),
-                    "touched_at": room["touched_at"] or room["created_at"], "now_playing": current, "up_next": up_next, "rotation": rotation, "options": options}
+                    "touched_at": room["touched_at"] or room["created_at"], "night_at": room["night_at"],
+                    "own_accounts": bool(room["own_accounts"]), "now_playing": current, "up_next": up_next,
+                    "rotation": rotation, "options": options}
 
     def queued_videos(self, code: str) -> list:
         """YouTube ids of every song still waiting in the room, in the order they will be sung (the
@@ -487,7 +527,8 @@ class Store:
             self.require_host(code, token)
             room = self._room(code)
             data = self.state(code)
-            data["options"]["sound"] = self._options(room)["sound"]
+            data["options"].update({k: v for k, v in self._options(room).items() if k in HOST_ONLY})
+            data["accounts"] = self._one("SELECT COUNT(*) AS n FROM guests WHERE room_id = ?", room["id"])["n"]
             data["singers"] = [
                 {"id": s["id"], "name": s["name"], "hidden": bool(s["hidden"]),
                  "songs": [self._song(r) for r in self._queued(s["id"])]}
@@ -515,6 +556,12 @@ class Store:
                 elif key == "gap":
                     if not isinstance(value, int) or isinstance(value, bool) or not 0 <= value <= 60:
                         raise Error("The pause between songs must be 0 to 60 seconds")
+                elif key == "keep_days":
+                    if not isinstance(value, int) or isinstance(value, bool) or not 0 <= value <= 3650:
+                        raise Error("Days before a kept room is deleted must be 0 (never) to 3650")
+                elif key == "new_night_hours":
+                    if not isinstance(value, int) or isinstance(value, bool) or not 1 <= value <= 168:
+                        raise Error("Hours before a new night must be 1 to 168")
                 elif key == "sound":
                     if not isinstance(value, str) or not re.fullmatch(r"[A-Za-z0-9-]{8,40}|", value):
                         raise Error("Sound must come from one of the room's screens")
@@ -526,6 +573,38 @@ class Store:
     def sound(self, code: str) -> str:
         with self.lock:
             return self._options(self._room(code))["sound"]
+
+    def new_night(self, code: str, token: Optional[str]) -> None:
+        """The host starts the night over: the queue and the turn clear, singers and recordings stay."""
+        with self.lock, self.db:
+            self.require_host(code, token)
+            self._new_night(self._room(code))
+
+    def _new_night(self, room: sqlite3.Row) -> None:
+        # The song on stage counts as sung, so its recording (tied to the song) survives.
+        self.db.execute("UPDATE songs SET status = 'done', ended_at = ? WHERE room_id = ? AND status = 'playing'",
+                        (time.time(), room["id"]))
+        self.db.execute("DELETE FROM songs WHERE room_id = ? AND status = 'queued'", (room["id"],))
+        self.db.execute("UPDATE rooms SET current_song_id = NULL, last_singer_id = NULL, night_at = ?, touched_at = ? "
+                        "WHERE id = ?", (time.time(), time.time(), room["id"]))
+
+    def maybe_new_night(self, code: str) -> bool:
+        """In a kept room with new nights on, the first visit after it's been quiet long enough
+        starts a new night. True if it did, so the caller can tell open pages."""
+        with self.lock, self.db:
+            try:
+                room = self._room(code)
+            except NoRoom:
+                return False
+            options = self._options(room)
+            quiet = time.time() - (room["touched_at"] or room["created_at"])
+            if not (options["keep"] and options["new_night"] and quiet >= options["new_night_hours"] * 3600):
+                return False
+            if not self._one("SELECT 1 FROM songs WHERE room_id = ? AND status IN ('queued', 'playing')", room["id"]) \
+                    and room["last_singer_id"] is None:
+                return False  # nothing to clear: leave night_at alone too
+            self._new_night(room)
+            return True
 
     # -- screens: a screen counts once the host has let it in ---------------------
 
@@ -630,11 +709,14 @@ class Store:
 
     # -- user accounts (passwords arrive already hashed) ---------------------------
 
-    def _named(self, table: str, name: str, not_id: Optional[int] = None):
+    def _named(self, table: str, name: str, not_id: Optional[int] = None, room_id: Optional[int] = None):
         """The row in `table` ("users" or "guests") whose name is the same person as `name`
-        (same NFKC + casefold check as singers; SQLite's NOCASE only folds a-z), or None."""
+        (same NFKC + casefold check as singers; SQLite's NOCASE only folds a-z), or None.
+        Guests are looked up among one room's own accounts (`room_id`), or the server-wide ones."""
         name = _tidy(name)
-        for row in self.db.execute(f"SELECT * FROM {table}"):
+        rows = self.db.execute("SELECT * FROM guests WHERE room_id IS ?", (room_id,)) if table == "guests" else \
+            self.db.execute(f"SELECT * FROM {table}")
+        for row in rows:
             if row["id"] != not_id and _same(_tidy(row["name"]), name):
                 return row
         return None
@@ -828,24 +910,35 @@ class Store:
 
     # -- guest accounts: optional, so a guest can get back to their spot from any phone, in any room --
 
-    def add_guest(self, name: str, password: str) -> int:
+    def account_room(self, code: Optional[str]) -> Optional[int]:
+        """Where a guest account made or signed in to from room `code` lives: that room's id if it
+        keeps its own accounts, else None (server-wide)."""
+        if not code:
+            return None
+        with self.lock:
+            room = self._room(code)
+            return room["id"] if room["own_accounts"] else None
+
+    def add_guest(self, name: str, password: str, room_id: Optional[int] = None) -> int:
         name = _clean(name, "Name", self.name_limit)
         with self.lock, self.db:
-            if self._named("guests", name):
+            if self._named("guests", name, room_id=room_id):
                 raise Error("That name is taken. Sign in if it's yours, or pick another.", 409)
-            return self.db.execute("INSERT INTO guests (name, password, created_at) VALUES (?, ?, ?)",
-                                   (name, password, time.time())).lastrowid
+            return self.db.execute("INSERT INTO guests (name, password, created_at, room_id) VALUES (?, ?, ?, ?)",
+                                   (name, password, time.time(), room_id)).lastrowid
 
-    def guest(self, guest_id: Optional[int] = None, name: Optional[str] = None) -> Optional[dict]:
+    def guest(self, guest_id: Optional[int] = None, name: Optional[str] = None,
+              room_id: Optional[int] = None) -> Optional[dict]:
         row = self._one("SELECT * FROM guests WHERE id = ?", guest_id) if guest_id is not None else \
-            self._named("guests", name)
+            self._named("guests", name, room_id=room_id)
         return dict(row) if row else None
 
     def guests(self) -> list:
         with self.lock:
             return [dict(r) for r in self.db.execute(
-                "SELECT g.id, g.name, g.disabled, g.created_at, g.seen_at, "
-                "(SELECT COUNT(*) FROM singers s WHERE s.guest_id = g.id) AS rooms FROM guests g ORDER BY g.name")]
+                "SELECT g.id, g.name, g.disabled, g.created_at, g.seen_at, r.code AS room, "
+                "(SELECT COUNT(*) FROM singers s WHERE s.guest_id = g.id) AS rooms "
+                "FROM guests g LEFT JOIN rooms r ON r.id = g.room_id ORDER BY g.name")]
 
     def update_guest(self, guest_id: int, **fields) -> None:
         """Change any of password, disabled. Turning an account off or changing its password signs it out everywhere."""
@@ -896,7 +989,7 @@ class Store:
                             _hash(token), now - GUEST_SESSION_DAYS * 86400)
             if row and now - (row["used"] or 0) > 60:
                 self.db.execute("UPDATE guest_sessions SET seen_at = ? WHERE token_hash = ?", (now, _hash(token)))
-            return {"id": row["id"], "name": row["name"]} if row else None
+            return {"id": row["id"], "name": row["name"], "room_id": row["room_id"]} if row else None
 
     def end_guest_session(self, token: Optional[str] = None, session: Optional[str] = None) -> None:
         with self.lock, self.db:
@@ -936,6 +1029,9 @@ class Store:
         name = _clean(name, "Name", self.name_limit)
         with self.lock, self.db:
             room = self._room(code)
+            if guest and guest.get("room_id") != (room["id"] if room["own_accounts"] else None):
+                raise Error("This room has its own accounts. Make one here, or join without one." if room["own_accounts"]
+                            else "That account only works in the room it was made in. Join without it, or sign out.", 403)
             if guest:
                 mine = self._one("SELECT id, name FROM singers WHERE room_id = ? AND guest_id = ?", room["id"], guest["id"])
                 if not mine and token:
@@ -1059,6 +1155,12 @@ class Store:
             if role == "singer" and len(queued) >= limit:
                 raise Error(f"You can queue up to {limit} songs at a time", 409)
             position = queued[-1]["position"] + 1 if queued else 0
+            if room["night_at"] and not self._one("SELECT 1 FROM songs WHERE singer_id = ? AND created_at >= ?",
+                                                  singer_id, room["night_at"]):
+                # A singer's first song of a new night puts them at the back, so a weekly room goes in
+                # the order people turn up tonight, not last week's.
+                self.db.execute("UPDATE singers SET position = (SELECT MAX(position) + 1 FROM singers WHERE room_id = ?) "
+                                "WHERE id = ?", (room["id"], singer_id))
             cur = self.db.execute(
                 "INSERT INTO songs (room_id, singer_id, title, artist, video_id, media, position, created_at) "
                 "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",

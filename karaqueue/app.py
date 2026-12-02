@@ -20,6 +20,7 @@ from typing import List, Optional, Union
 from urllib.parse import quote, urlsplit
 
 import segno
+from anyio import from_thread
 from fastapi import Depends, FastAPI, Header, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
@@ -46,6 +47,7 @@ FREE_DISK_FLOOR = 1024 ** 3  # ponytail: recordings never take the disk's last g
 
 class RoomIn(BaseModel):
     name: str
+    guest_accounts: str = "shared"  # or "room": accounts made in it only work there. Can't change later.
 
 
 class JoinIn(BaseModel):
@@ -56,6 +58,7 @@ class JoinIn(BaseModel):
 class GuestIn(BaseModel):
     name: str
     password: str
+    room: Optional[str] = None  # the room it's for; one with its own accounts keeps the account to itself
 
 
 class GuestChange(BaseModel):
@@ -113,6 +116,10 @@ class OptionsIn(BaseModel):
     library: Optional[bool] = None
     sound: Optional[str] = None
     gap: Optional[int] = None
+    keep: Optional[bool] = None
+    keep_days: Optional[int] = None
+    new_night: Optional[bool] = None
+    new_night_hours: Optional[int] = None
 
 
 class SaveIn(BaseModel):
@@ -329,11 +336,8 @@ def create_app(store: Optional[Store] = None) -> FastAPI:
     def sweep() -> None:
         # ponytail: runs at startup and whenever a room is made, not on a timer. A server
         # nobody makes rooms on isn't growing, so that's enough.
-        days = cfg.get("room_days")
-        if days <= 0:
-            return
         busy = {code for code, sockets in hub.rooms.items() if sockets}
-        for code in store.expire(time.time() - days * 86400, keep=busy):
+        for code in store.expire(cfg.get("room_days"), keep=busy):
             if recordings_dir() is not None:
                 shutil.rmtree(recordings_dir() / code, ignore_errors=True)
 
@@ -421,8 +425,10 @@ def create_app(store: Optional[Store] = None) -> FastAPI:
     def create_room(body: RoomIn, tok: Optional[str] = Depends(token)):
         # Signed in, the room is tied to the account, so its owner finds it again from any device.
         who = cfg.require(tok, role="host") if cfg.get("new_rooms") == "accounts" else cfg.whoami(tok)
+        if body.guest_accounts not in ("shared", "room"):
+            raise Error("Guest accounts must be shared or room")
         sweep()
-        return store.create_room(body.name, owner_id=who["id"] if who else None)
+        return store.create_room(body.name, owner_id=who["id"] if who else None, own_accounts=body.guest_accounts == "room")
 
     @app.get("/api/config")
     def config():
@@ -596,8 +602,15 @@ def create_app(store: Optional[Store] = None) -> FastAPI:
             seen.add(queued)
             fetch(room.upper(), queued, order=order)
 
+    def new_night_check(code: str) -> None:
+        """A kept room's first visit after a quiet spell starts a new night; open pages refetch.
+        Called from the plain-`def` endpoints, which run in a worker thread."""
+        if store.maybe_new_night(code):
+            from_thread.run(hub.notify, code.upper())
+
     @app.get("/api/rooms/{code}")
     def room_state(code: str):
+        new_night_check(code)
         state = store.state(code)
         np = state["now_playing"]
         dl, lib = downloads(), library()
@@ -634,6 +647,7 @@ def create_app(store: Optional[Store] = None) -> FastAPI:
 
     @app.get("/api/rooms/{code}/host")
     def host_state(code: str, tok: Optional[str] = Depends(token)):
+        new_night_check(code)
         return store.host_state(code, tok)
 
     @app.get("/api/rooms/{code}/me")
@@ -686,7 +700,7 @@ def create_app(store: Optional[Store] = None) -> FastAPI:
 
     @app.post("/api/guests")
     def guest_sign_up(body: GuestIn, request: Request):
-        guest_id = store.add_guest(body.name, hash_password(body.password))
+        guest_id = store.add_guest(body.name, hash_password(body.password), room_id=store.account_room(body.room))
         tok = store.start_guest_session(guest_id, device(request.headers.get("user-agent", "")))
         return {"token": tok, **store.guest_session_info(guest_id)}
 
@@ -695,7 +709,7 @@ def create_app(store: Optional[Store] = None) -> FastAPI:
         here, name = address(request), " ".join(body.name.split()).lower()
         keys = [("address", here), ("name", name), ("pair", (here, name))]
         guest_logins.check(keys, scale=cfg.get("rate_limit"))
-        guest = store.guest(name=body.name)
+        guest = store.guest(name=body.name, room_id=store.account_room(body.room))
         if guest is None:
             _scrypt(body.password, bytes(16))  # as slow as a real check, so timing can't tell which names exist
         if guest is None or not password_matches(body.password, guest["password"]):
@@ -782,6 +796,11 @@ def create_app(store: Optional[Store] = None) -> FastAPI:
         store.require_host(code, tok)
         await delete_room(code)
         return {"ok": True}
+
+    @app.post("/api/rooms/{code}/new-night")
+    async def new_night(code: str, tok: Optional[str] = Depends(token)):
+        store.new_night(code, tok)
+        return await changed(code)
 
     @app.post("/api/rooms/{code}/next")
     async def next_song(code: str, body: Optional[NextIn] = None, tok: Optional[str] = Depends(token)):

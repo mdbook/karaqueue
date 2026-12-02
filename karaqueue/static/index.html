@@ -26,7 +26,13 @@
         <div id="host-panel" role="tabpanel" aria-labelledby="host-tab" hidden>
           <div id="sso" hidden></div>
           <form id="account-form" class="account-form" hidden><label for="account-name">Sign in to start a room</label><div class="entry-row"><input id="account-name" placeholder="Your name (empty for the admin password)" autocomplete="username" spellcheck="false"><input id="account-pw" type="password" placeholder="Password" autocomplete="current-password" required aria-label="Password"><button>Sign in</button></div><p class="entry-hint">This server asks hosts to sign in. Joining a room never needs an account.</p></form>
-          <form id="create"><label for="name">Give your night a name</label><div class="entry-row"><input id="name" placeholder="Friday night karaoke" maxlength="120" autocomplete="off" required><button>Start a room</button></div><p class="entry-hint">You bring the people. We'll keep the queue moving.</p></form>
+          <form id="create"><label for="name">Give your night a name</label><div class="entry-row"><input id="name" placeholder="Friday night karaoke" maxlength="120" autocomplete="off" required><button>Start a room</button></div><p class="entry-hint">You bring the people. We'll keep the queue moving.</p>
+            <div class="accounts-choice" role="group" aria-labelledby="acct-label">
+              <span class="accounts-label" id="acct-label">Guest accounts</span>
+              <div class="segmented" id="acct"><button type="button" data-v="shared" aria-pressed="true">Shared with the server</button><button type="button" data-v="room" aria-pressed="false">Just this room</button></div>
+              <p class="entry-hint" data-acct="shared">Guests who already have an account here sign right in. New ones work in every room on this server.</p>
+              <p class="entry-hint" data-acct="room" hidden>Guests make accounts that only work in this room, separate from everyone else on the server. Good for a weekly crew. You can't change this later.</p>
+            </div></form>
         </div>
       </div>
     </div>
@@ -312,6 +318,15 @@ tabs.forEach(tab => {
     await loadRooms();
   });
 
+  const acct = document.getElementById("acct");
+  const accounts = () => acct.querySelector('[aria-pressed="true"]').dataset.v;
+  acct.onclick = (e) => {
+    const b = e.target.closest("button");
+    if (!b) return;
+    acct.querySelectorAll("button").forEach((x) => x.setAttribute("aria-pressed", String(x === b)));
+    create.querySelectorAll("[data-acct]").forEach((p) => { p.hidden = p.dataset.acct !== b.dataset.v; });
+  };
+
   create.onsubmit = act(async (e) => {
     e.preventDefault();
     const button = e.target.querySelector("button");
@@ -321,7 +336,7 @@ tabs.forEach(tab => {
       const res = await fetch("/api/rooms", {
         method: "POST",
         headers: { "Content-Type": "application/json", ...(account ? { Authorization: "Bearer " + account.token } : {}) },
-        body: JSON.stringify({ name: document.getElementById("name").value }),
+        body: JSON.stringify({ name: document.getElementById("name").value, guest_accounts: accounts() }),
       });
       const data = await res.json().catch(() => ({}));
       if (res.status === 401 || res.status === 403) {

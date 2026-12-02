@@ -6,6 +6,14 @@ A room is one party. The host starts it from the home page (Host a night), gives
 
 Guests join by scanning the QR code on the big screen or the host page, or by going to the server and typing the code. They pick a name and they're in. No account, no app.
 
+Starting a room also asks how **guest accounts** work in it. Shared with the server (the default) means a guest's account works in every room here. Just this room means accounts made in it only work there, separate from everyone else on the server, which suits a weekly crew. Names only have to be unique inside the room, and an account from elsewhere on the server can't sign in to it. It can't change later, and deleting the room deletes its own accounts too.
+
+## Keeping a room for every week
+
+A crew that meets every week can keep one room instead of making a new one each time. In Room settings, turn on **Keep this room**: same code, link and QR code every week, and guests stay signed in between nights. A kept room is deleted after 90 days nobody uses it, or whatever you set under Delete it after, or Never. If the server's `KARAQUEUE_ROOM_DAYS` is 0 (rooms never expire), kept rooms never expire either.
+
+A new night clears everyone's queued songs and the turn, and starts the rotation again from the top. The singers, their accounts and the recordings stay. **New night by itself** (on by default) does it the next time anyone opens the room after it's been quiet for 12 hours, or the hours you pick. Turn it off and last night's queue stays until you press **Start a new night now**. Either way, each singer's first song of the new night puts them at the back of the line, so the rotation goes in the order people turn up tonight, not last week's.
+
 ## How the rotation works
 
 KaraQueue keeps a list of singers in order, and each singer keeps their own list of songs. When a song ends (or the host presses Next song), the next singer after whoever just sang gets their turn, and they sing the first song on their own list.
@@ -32,7 +40,7 @@ The host page (`/r/<code>/host`) is the control booth:
 - **Screens & sound.** Every TV, what it shows, where the sound comes from, the mic and recording. See [Screens](screens.md).
 - **Room settings.** How many songs each guest can queue, whether guests can use YouTube, the song library, or both, and a pause between songs (0 to 60 seconds): when a song ends, the screens count down "Name is up in 5" before the next song starts. Pressing Next skips the countdown.
 - **Recordings.** Everyone's takes, when recording is on.
-- **Delete this room.** At the bottom of Room settings. It asks first, then ends the night for everyone: the queue, singers and recordings go, and the code stops working. Guest accounts aren't touched.
+- **Delete this room.** At the bottom of Room settings. It asks first, then ends the night for everyone: the queue, singers and recordings go, and the code stops working. Guest accounts aren't touched, unless the room has its own.
 - **Invite co-host.** Shows a QR code (and a copy link) that signs another device in as host, for when you want to run the room from your phone as well, or sing too. Anyone who scans it is a host, so only show it to people you trust.
 
 Next song asks first if someone is still mid-song, so a stray tap doesn't cut off a singer.
@@ -43,7 +51,7 @@ Phones die, browsers get cleared, people switch to a friend's phone. A guest can
 
 - **From another phone they're signed in on:** Use another phone, at the bottom of their page, shows a QR code that signs the new phone in as them.
 - **From the host:** the menu next to each singer has Sign in their phone, which shows the same kind of code. It works once, for 10 minutes.
-- **With a guest account:** guests can make one from the join page with just a name and a password (no email). It works in every room on the server, so signing in and pressing Join as (their name) puts them right back on their spot. A guest who joined first can tie their spot to an account later, from the bottom of their page.
+- **With a guest account:** guests can make one from the join page with just a name and a password (no email). It works in every room on the server (or only in that room, if its host made it that way), so signing in and pressing Join as (their name) puts them right back on their spot. A guest who joined first can tie their spot to an account later, from the bottom of their page.
 
 One singer can be signed in on 5 phones at once. A sixth signs the oldest out.
 

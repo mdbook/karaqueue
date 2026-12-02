@@ -130,10 +130,53 @@
           <p class="setting-note">Guests only. You can always add any song yourself.</p>
         </div>
       </section>
+      <section class="view-settings" aria-labelledby="keep-heading">
+        <div class="section-head"><h2 id="keep-heading">Keep this room</h2></div>
+        <div class="card rules">
+          <div class="setting" role="group" aria-labelledby="rule-keep">
+            <span class="setting-label" id="rule-keep">Keep this room</span>
+            <div class="setting-body">
+              <div class="setting-line"><div class="segmented" id="keep-rule"></div></div>
+              <p class="setting-note" id="keep-note"></p>
+            </div>
+          </div>
+          <div class="setting kept" role="group" aria-labelledby="rule-ttl">
+            <span class="setting-label" id="rule-ttl">Delete it after</span>
+            <div class="setting-body">
+              <div class="setting-line">
+                <input id="ttl" class="limit" type="number" min="1" max="3650" inputmode="numeric" placeholder="Never" aria-labelledby="rule-ttl">
+                <span class="muted small">days unused</span>
+                <button class="quiet small" id="ttl-never" type="button">Never</button>
+              </div>
+              <p class="setting-note" id="ttl-note"></p>
+            </div>
+          </div>
+          <div class="setting kept" role="group" aria-labelledby="rule-auto">
+            <span class="setting-label" id="rule-auto">New night by itself</span>
+            <div class="setting-body">
+              <div class="setting-line"><div class="segmented" id="auto-rule"></div></div>
+              <div class="setting-line" id="auto-hours-line">
+                <span class="muted small">after</span>
+                <input id="quiet" class="limit" type="number" min="1" max="168" inputmode="numeric" aria-label="Hours quiet">
+                <span class="muted small">hours with no singing</span>
+              </div>
+              <p class="setting-note" id="auto-note"></p>
+            </div>
+          </div>
+          <div class="setting" role="group" aria-labelledby="rule-accts">
+            <span class="setting-label" id="rule-accts">Guest accounts</span>
+            <div class="setting-body"><p class="setting-note accounts-fixed" id="accounts-note"></p></div>
+          </div>
+          <div class="setting-line new-night-line kept">
+            <button class="ghost" id="new-night" type="button">Start a new night now</button>
+            <span class="muted small" id="new-night-note"></span>
+          </div>
+        </div>
+      </section>
       <section class="view-settings" aria-labelledby="delete-heading">
         <div class="section-head"><h2 id="delete-heading">Delete this room</h2></div>
         <div class="card rules">
-          <p class="setting-note">Ends the night for everyone. The queue, the singers and any recordings go with it, and the code stops working. Guest accounts stay.</p>
+          <p class="setting-note">Ends the night for everyone. The queue, the singers and any recordings go with it, and the code stops working. Guest accounts stay, unless they're just for this room.</p>
           <div class="setting-line"><button class="danger" id="delete-room" type="button">Delete room</button></div>
         </div>
       </section>
@@ -201,6 +244,7 @@
   const $ = (id) => document.getElementById(id);
   let state = null;
   let lastSongId;
+  let roomDays = 30; // from /api/config: the server's days before an unused room is deleted
   let recordingsOn = false; // from /api/config: only then is anything about recording shown
 
   // ---- Icons: fixed markup, built as SVG nodes. ----
@@ -316,7 +360,28 @@
         onclick: act(() => api("PUT", base + "/options", { [key]: value })) }, label)));
     choice("youtube-rule", "youtube");
     choice("library-rule-choice", "library");
+    choice("keep-rule", "keep");
+    choice("auto-rule", "new_night");
+    document.querySelectorAll(".kept").forEach((el) => { el.hidden = !o.keep; });
+    $("keep-note").textContent = o.keep ? "Same code, link and QR code every week. Guests stay signed in between nights."
+      : roomDays > 0 ? "Deleted once nobody has used it for " + plural(roomDays, "day", "days") + " (the server's setting)."
+      : "This server keeps rooms until someone deletes them.";
+    if (document.activeElement !== $("ttl")) $("ttl").value = o.keep_days || "";
+    $("ttl-never").hidden = !o.keep_days;
+    $("ttl-note").textContent = !o.keep_days ? "Kept until you delete it." : roomDays > 0
+      ? "Deleted once nobody has used it for " + plural(o.keep_days, "day", "days") + "."
+      : "This server keeps rooms until someone deletes them.";
+    if (document.activeElement !== $("quiet")) $("quiet").value = o.new_night_hours;
+    $("auto-hours-line").hidden = !o.new_night;
+    $("auto-note").textContent = o.new_night ? "Next time anyone opens the room after that, the queue and the rotation start fresh."
+      : "Last night's queue stays until you start a new night yourself.";
+    $("accounts-note").replaceChildren(...(state.own_accounts
+      ? [h("strong", {}, "Just this room."), " Set when the room was made. " + plural(state.accounts, "account", "accounts") + "."]
+      : [h("strong", {}, "Shared with the server."), " Set when the room was made."]));
+    $("new-night-note").textContent = state.night_at ? "Last new night: " + day(state.night_at) : "";
   }
+  const plural = (n, one, many) => n + " " + (n === 1 ? one : many);
+  const day = (s) => new Date(s * 1000).toLocaleString([], { weekday: "short", hour: "numeric", minute: "2-digit" });
 
   function renderShow() {
     const np = state.now_playing;
@@ -1111,6 +1176,8 @@
     try {
       const cfg = await api("GET", "/config");
       recordingsOn = !!cfg.recordings;
+      roomDays = cfg.room_days;
+      if (state) renderRules();
       if (recordingsOn) $("recordings-help").textContent = "Turn on recording in Screens & sound to save each performance here.";
       $("library-rule").hidden = !cfg.library;
       // Hosts can always search whatever the server has, whatever the room lets guests use.
@@ -1161,6 +1228,22 @@
     location.href = "/";
   });
   $("limit-reset").onclick = act(() => api("PUT", base + "/options", { songs_per_singer: null }));
+  $("ttl").onchange = act(async () => {
+    const n = $("ttl").value === "" ? 0 : Number($("ttl").value);
+    if (!Number.isInteger(n) || n < 0 || n > 3650) { $("ttl").value = state.options.keep_days || ""; throw new Error("Pick a whole number of days, 1 to 3650, or Never"); }
+    await api("PUT", base + "/options", { keep_days: n });
+  });
+  $("ttl-never").onclick = act(() => api("PUT", base + "/options", { keep_days: 0 }));
+  $("quiet").onchange = act(async () => {
+    const n = Number($("quiet").value);
+    if (!Number.isInteger(n) || n < 1 || n > 168) { $("quiet").value = state.options.new_night_hours; throw new Error("Pick a whole number of hours, 1 to 168"); }
+    await api("PUT", base + "/options", { new_night_hours: n });
+  });
+  $("new-night").onclick = act(async () => {
+    if (!confirm("Start a new night? Everyone's queued songs and the rotation clear. Guests stay signed in, and recordings stay.")) return;
+    await api("POST", base + "/new-night");
+    flash("New night started", "ok");
+  });
   $("open-window").onclick = openScreenWindow;
   $("open-monitor").onclick = openOnOtherMonitor;
   $("cast").onclick = castScreen;

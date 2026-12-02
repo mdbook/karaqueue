@@ -167,3 +167,34 @@ def test_host_link_is_host_only_and_carries_the_key():
     singer = client.post(f"/api/rooms/{code}/singers", json={"name": "Sam"}).json()
     assert client.post(f"/api/rooms/{code}/host/link", headers=bearer(singer["token"])).status_code == 403
     assert client.post(f"/api/rooms/{code}/host/link").status_code in (401, 403)
+
+
+def test_a_room_with_its_own_accounts_and_new_nights():
+    db = Store()
+    client = TestClient(create_app(db))
+    shared = client.post("/api/rooms", json={"name": "Friday"}).json()
+    crew = client.post("/api/rooms", json={"name": "Crew", "guest_accounts": "room"}).json()
+    assert client.post("/api/rooms", json={"name": "X", "guest_accounts": "both"}).status_code == 400
+    code, host = crew["code"], bearer(crew["host_token"])
+    assert client.get(f"/api/rooms/{code}").json()["own_accounts"] is True
+
+    mine = client.post("/api/guests", json={"name": "Alex", "password": "sing it loud", "room": code}).json()
+    server = client.post("/api/guests", json={"name": "Alex", "password": "other one!"}).json()
+    assert client.post(f"/api/rooms/{code}/singers", json={"guest": server["token"]}).status_code == 403
+    assert client.post(f"/api/rooms/{shared['code']}/singers", json={"guest": mine["token"]}).status_code == 403
+    alex = bearer(client.post(f"/api/rooms/{code}/singers", json={"guest": mine["token"]}).json()["token"])
+    assert client.post("/api/guests/login", json={"name": "alex", "password": "sing it loud"}).status_code == 401
+    assert client.post("/api/guests/login", json={"name": "alex", "password": "sing it loud", "room": code}).status_code == 200
+
+    client.post(f"/api/rooms/{code}/songs", headers=alex, json={"title": "Africa"})
+    assert client.post(f"/api/rooms/{code}/new-night", headers=alex).status_code == 403
+    assert client.post(f"/api/rooms/{code}/new-night", headers=host).status_code == 200
+    assert client.get(f"/api/rooms/{code}").json()["rotation"][0]["queued"] == 0
+
+    # Kept and quiet for a day: the next visit starts a new night by itself.
+    assert client.put(f"/api/rooms/{code}/options", headers=host, json={"keep": True, "keep_days": 0}).status_code == 200
+    client.post(f"/api/rooms/{code}/songs", headers=alex, json={"title": "Hello"})
+    db.db.execute("UPDATE rooms SET touched_at = touched_at - 86400 WHERE code = ?", (code,))
+    with client.websocket_connect(f"/ws/{code}") as ws:
+        assert client.get(f"/api/rooms/{code}").json()["rotation"][0]["queued"] == 0
+        assert ws.receive_json() == {"type": "update"}  # open pages hear about it

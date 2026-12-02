@@ -120,3 +120,6 @@ main.home { padding-block: 0; }
   .room-name { font-size: 1.0625rem; }
   .room-go span { display: none; }
 }
+.accounts-choice { margin-top: 1.25rem; display: grid; gap: .5rem; justify-items: start; }
+.accounts-choice .accounts-label { font-weight: 600; }
+.accounts-choice .entry-hint { margin: 0; }

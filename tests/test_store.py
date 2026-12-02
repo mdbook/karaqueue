@@ -161,23 +161,129 @@ def test_recordings_belong_to_the_singer_and_the_host(room):
     assert store.recordings(code, host) == []
 
 
+def age(store, code, days):
+    store.db.execute("UPDATE rooms SET touched_at = ? WHERE code = ?", (time.time() - days * 86400, code))
+
+
 def test_expire_drops_untouched_rooms(room):
     store, code, host = room
     alex = join(store, code, "Alex")
     store.add_song(code, alex, "Africa", "Toto")
     other = store.create_room("Saturday")["code"]
     kept = store.create_room("Sunday")["code"]
-    later = time.time() + 1
 
-    assert store.expire(later - 100) == []  # everything is newer than that
-    store.touch(other)
-    db_time = store.db.execute("SELECT touched_at FROM rooms WHERE code = ?", (other,)).fetchone()[0]
-    assert sorted(store.expire(db_time - 0.0001, keep={kept})) == [code]
+    assert store.expire(30) == []  # everything is newer than that
+    age(store, code, 31)
+    age(store, kept, 31)
+    age(store, other, 29)
+    assert store.expire(0) == store.expire(-1) == []  # cleanup off
+    assert sorted(store.expire(30, keep={kept})) == [code]
     with pytest.raises(Error):
         store.state(code)
     assert store.db.execute("SELECT COUNT(*) FROM songs").fetchone()[0] == 0  # cascaded
     assert store.state(other)["code"] == other
     assert store.state(kept)["code"] == kept
+
+
+def test_kept_rooms_go_by_their_own_days(room):
+    store, code, host = room
+    store.set_options(code, host, {"keep": True})
+    never = store.create_room("Never")
+    store.set_options(never["code"], never["host_token"], {"keep": True, "keep_days": 0})
+    short = store.create_room("Short")
+    store.set_options(short["code"], short["host_token"], {"keep": True, "keep_days": 2})
+    for c in (code, never["code"], short["code"]):
+        age(store, c, 89)
+    assert store.expire(30) == [short["code"]]  # kept rooms default to 90 days, not the server's 30
+    age(store, code, 91)
+    age(store, never["code"], 3000)
+    assert store.expire(30) == [code]
+    assert store.expire(0) == []  # the server's cleanup off still keeps everything
+    for bad in (-1, 3651, True, "5", None):
+        with pytest.raises(Error):
+            store.set_options(never["code"], never["host_token"], {"keep_days": bad})
+    for bad in (0, 169, None):
+        with pytest.raises(Error):
+            store.set_options(never["code"], never["host_token"], {"new_night_hours": bad})
+    n = never["code"]
+    assert "keep" not in store.state(n)["options"]  # the host's business
+    assert store.host_state(n, never["host_token"])["options"]["keep_days"] == 0
+
+
+def test_new_night_clears_the_queue_not_the_people(room):
+    store, code, host = room
+    alex, sam = join(store, code, "Alex"), join(store, code, "Sam")
+    store.add_song(code, alex, "Africa", "Toto")
+    store.add_song(code, sam, "Hello", "Adele")
+    store.add_song(code, sam, "Wonderwall", "Oasis")
+    store.next(code, host)
+    sung = store.state(code)["now_playing"]["id"]
+    store.add_recording(code, sung, "a.webm", 10)
+    with pytest.raises(Error):
+        store.new_night(code, alex)
+    store.new_night(code, host)
+    state = store.state(code)
+    assert state["now_playing"] is None and state["up_next"] is None and state["night_at"]
+    assert [s["name"] for s in state["rotation"]] == ["Alex", "Sam"]
+    assert len(store.recordings(code, host)) == 1  # the song that was on counts as sung
+    assert store.me(code, alex)["songs"] == []
+
+
+def test_a_quiet_kept_room_starts_a_new_night_by_itself(room):
+    store, code, host = room
+    alex = join(store, code, "Alex")
+    store.add_song(code, alex, "Africa", "Toto")
+    age(store, code, 1)
+    assert not store.maybe_new_night(code)  # not kept
+    store.set_options(code, host, {"keep": True, "new_night": False})
+    age(store, code, 1)
+    assert not store.maybe_new_night(code)  # kept, but new nights by itself are off
+    store.set_options(code, host, {"new_night": True, "new_night_hours": 30})
+    age(store, code, 1)
+    assert not store.maybe_new_night(code)  # 24 hours quiet, wants 30
+    store.set_options(code, host, {"new_night_hours": 12})
+    age(store, code, 1)
+    assert store.maybe_new_night(code)
+    assert store.me(code, alex)["songs"] == []
+    age(store, code, 1)
+    assert not store.maybe_new_night(code)  # nothing left to clear
+    assert not store.maybe_new_night("NOPE22")
+
+
+def test_a_new_night_goes_in_the_order_people_turn_up(room):
+    store, code, host = room
+    alex, sam, kim = join(store, code, "Alex"), join(store, code, "Sam"), join(store, code, "Kim")
+    store.new_night(code, host)
+    store.add_song(code, kim, "Africa", "Toto")
+    store.add_song(code, alex, "Hello", "Adele")
+    store.add_song(code, kim, "Zombie", "The Cranberries")  # not their first tonight: stays put
+    assert [s["name"] for s in store.state(code)["rotation"]] == ["Sam", "Kim", "Alex"]
+    store.next(code, host)
+    assert store.state(code)["now_playing"]["singer"] == "Kim"
+
+
+def test_rooms_with_their_own_guest_accounts(room):
+    store, code, host = room
+    crew = store.create_room("Crew", own_accounts=True)["code"]
+    crew_id = store.account_room(crew)
+    assert store.account_room(code) is None and store.account_room(None) is None and crew_id
+    assert store.state(crew)["own_accounts"] and not store.state(code)["own_accounts"]
+    shared = store.add_guest("Alex", "pw")
+    mine = store.add_guest("Alex", "pw2", room_id=crew_id)  # same name, separate account
+    with pytest.raises(Error):
+        store.add_guest("alex", "pw3", room_id=crew_id)
+    assert store.guest(name="ALEX")["id"] == shared
+    assert store.guest(name="Alex", room_id=crew_id)["id"] == mine
+    with pytest.raises(Error) as e:
+        store.join(crew, "", guest=store.guest_session(store.start_guest_session(shared)))
+    assert e.value.status == 403
+    with pytest.raises(Error):
+        store.join(code, "", guest=store.guest_session(store.start_guest_session(mine)))
+    assert store.join(crew, "", guest=store.guest_session(store.start_guest_session(mine)))["name"] == "Alex"
+    assert store.join(code, "", guest=store.guest_session(store.start_guest_session(shared)))["name"] == "Alex"
+    assert {g["id"]: g["room"] for g in store.guests()} == {shared: None, mine: crew}
+    store.delete_room(crew)
+    assert store.guest(guest_id=mine) is None  # the room's accounts go with it
 
 
 def test_next_only_moves_on_from_the_song_it_means(room):
@@ -398,3 +504,22 @@ def test_rooms_from_before_owners_upgrade_and_stay_valid(tmp_path):
     store = Store(db)
     assert store.state("ABC234")["name"] == "Old party" and store.state("ABC234")["touched_at"] == 1
     assert store.owned_rooms(store.add_user("Sam", "host", "x")) == []
+
+
+def test_guest_accounts_from_before_room_accounts_upgrade(tmp_path):
+    import sqlite3
+    db = str(tmp_path / "kq.db")
+    Store(db)
+    old = sqlite3.connect(db)
+    old.executescript("DROP INDEX guests_name; DROP TABLE guest_sessions; DROP TABLE guests; "
+                      "CREATE TABLE guests (id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE COLLATE NOCASE, "
+                      "password TEXT NOT NULL, disabled INTEGER NOT NULL DEFAULT 0, created_at REAL NOT NULL, seen_at REAL); "
+                      "INSERT INTO guests (name, password, created_at) VALUES ('Alex', 'x', 1);")
+    old.close()
+    store = Store(db)
+    assert store.guest(name="alex")["room_id"] is None
+    crew = store.create_room("Crew", own_accounts=True)["code"]
+    assert store.add_guest("Alex", "y", room_id=store.account_room(crew))  # the old UNIQUE is gone
+    with pytest.raises(Error):
+        store.add_guest("ALEX", "z")
+    assert store.start_guest_session(store.guest(name="Alex")["id"])  # sessions still point at guests

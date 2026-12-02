@@ -560,3 +560,7 @@ ol.songs { margin-left: 2.75rem; }ol.singers > li.singer { padding-block: 1.1rem
 
 .scrub { width: 100%; margin-top: .5rem; }
 .scrub[hidden] { display: none; }
+.new-night-line { gap: .75rem; flex-wrap: wrap; padding-top: .5rem; }
+.accounts-fixed { margin-top: .75rem; }
+.accounts-fixed strong { color: var(--text); }
+#ttl { width: 6.5rem; }

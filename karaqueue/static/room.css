@@ -157,3 +157,4 @@ body.monitor-open { overflow: hidden; }
   .monitor .tip { display: none; }
 }
 @media (prefers-reduced-motion: reduce) { .monitor { animation: none; } .monitor .sync.off::before { animation: none; } }
+#account-blurb strong { color: var(--text); }
