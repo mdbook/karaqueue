@@ -642,3 +642,22 @@ def test_pause_between_songs_is_a_room_option():
     assert client.get(url).json()["options"]["gap"] == 8
     assert client.put(url + "/options", headers=host, json={"gap": 99}).status_code == 400
     assert client.put(url + "/options", headers=host, json={"gap": -1}).status_code == 400
+
+
+def test_the_host_can_delete_their_own_room_and_guests_cant(tmp_path, monkeypatch):
+    monkeypatch.setenv("KARAQUEUE_RECORDINGS_DIR", str(tmp_path))
+    client = TestClient(create_app(Store()))
+    room = client.post("/api/rooms", json={"name": "Friday"}).json()
+    other = client.post("/api/rooms", json={"name": "Saturday"}).json()
+    code, url = room["code"], f"/api/rooms/{room['code']}"
+    alex = bearer(client.post(url + "/singers", json={"name": "Alex"}).json()["token"])
+    (tmp_path / code).mkdir()
+    (tmp_path / code / "1-take.webm").write_bytes(b"x")
+
+    assert client.delete(url, headers=alex).status_code == 403
+    assert client.delete(url, headers=bearer(other["host_token"])).status_code in (401, 403)
+    assert client.delete(url).status_code in (401, 403)
+    assert client.delete(url, headers=bearer(room["host_token"])).status_code == 200
+    assert client.get(url).status_code == 404
+    assert not (tmp_path / code).exists()
+    assert client.get(f"/api/rooms/{other['code']}").status_code == 200

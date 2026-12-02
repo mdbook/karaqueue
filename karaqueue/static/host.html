@@ -130,6 +130,13 @@
           <p class="setting-note">Guests only. You can always add any song yourself.</p>
         </div>
       </section>
+      <section class="view-settings" aria-labelledby="delete-heading">
+        <div class="section-head"><h2 id="delete-heading">Delete this room</h2></div>
+        <div class="card rules">
+          <p class="setting-note">Ends the night for everyone. The queue, the singers and any recordings go with it, and the code stops working. Guest accounts stay.</p>
+          <div class="setting-line"><button class="danger" id="delete-room" type="button">Delete room</button></div>
+        </div>
+      </section>
 
       <section class="view-songs" aria-labelledby="add-heading" id="add-section">
         <div class="section-head"><h2 id="add-heading">Add a song for someone</h2></div>
@@ -190,6 +197,7 @@
     history.replaceState(null, "", location.pathname);
   }
   const base = "/rooms/" + code;
+  let deleted = false;
   const $ = (id) => document.getElementById(id);
   let state = null;
   let lastSongId;
@@ -232,6 +240,7 @@
     try {
       state = await api("GET", base + "/host");
     } catch (e) {
+      if (deleted) return;  // our own Delete room is already heading home
       if (e.status === 401 || e.status === 403 || e.status === 404) { location.href = "/r/" + code; return; }
       throw e;
     }
@@ -1144,6 +1153,12 @@
     const n = Number($("gap").value);
     if (!Number.isInteger(n) || n < 0 || n > 60) { $("gap").value = state.options.gap || 0; throw new Error("Pick a whole number of seconds, 0 to 60"); }
     await api("PUT", base + "/options", { gap: n });
+  });
+  $("delete-room").onclick = act(async () => {
+    if (!confirm("Delete " + state.name + " (" + state.code + ")? The queue, singers and recordings go too, and the code stops working.")) return;
+    deleted = true;
+    await api("DELETE", base).catch((e) => { deleted = false; throw e; });
+    location.href = "/";
   });
   $("limit-reset").onclick = act(() => api("PUT", base + "/options", { songs_per_singer: null }));
   $("open-window").onclick = openScreenWindow;

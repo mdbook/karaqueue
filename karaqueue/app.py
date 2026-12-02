@@ -771,6 +771,18 @@ def create_app(store: Optional[Store] = None) -> FastAPI:
             await hub.send_sound(code)
         return await changed(code)
 
+    async def delete_room(code: str) -> None:
+        room = store.delete_room(code)
+        if recordings_dir() is not None:
+            shutil.rmtree(recordings_dir() / room, ignore_errors=True)
+        await hub.notify(room)  # open pages refetch, find the room gone and say so
+
+    @app.delete("/api/rooms/{code}")
+    async def host_delete_room(code: str, tok: Optional[str] = Depends(token)):
+        store.require_host(code, tok)
+        await delete_room(code)
+        return {"ok": True}
+
     @app.post("/api/rooms/{code}/next")
     async def next_song(code: str, body: Optional[NextIn] = None, tok: Optional[str] = Depends(token)):
         store.next(code, tok, after=body.after if body else None)
@@ -1131,10 +1143,7 @@ def create_app(store: Optional[Store] = None) -> FastAPI:
 
     @app.delete("/api/admin/rooms/{code}", dependencies=[Depends(admin)])
     async def admin_delete_room(code: str):
-        room = store.delete_room(code)
-        if recordings_dir() is not None:
-            shutil.rmtree(recordings_dir() / room, ignore_errors=True)
-        await hub.notify(room)  # open pages refetch, find the room gone and say so
+        await delete_room(code)
         return admin_state()
 
     @app.post("/api/admin/library/rescan", dependencies=[Depends(admin)])
