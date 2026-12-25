@@ -309,7 +309,8 @@ def create_app(store: Optional[Store] = None) -> FastAPI:
         if save and not any(Path(save).resolve().is_relative_to(Path(r).resolve()) for r in roots):
             roots.append(save)
         return cached("library", (os.pathsep.join(roots),), lambda roots: Library(
-            roots, edits=store.library_edits(), rules=store.load_settings().get(RULES_KEY, {})))
+            roots, edits=store.library_edits(), rules=store.load_settings().get(RULES_KEY, {}),
+            save_edits=store.save_library_edits))
 
     def save_folder() -> Optional[Path]:
         if cfg.get("save_dir"):
@@ -346,6 +347,7 @@ def create_app(store: Optional[Store] = None) -> FastAPI:
 
     sync_store()
     sweep()
+    library()  # converts name fixes from older versions while the folders are still the ones they were made with
     for key in cfg.ignored():
         log.warning("Ignoring %s saved on the admin page (%s). Set %s in the environment instead.",
                     key, "hidden" if key in SECRET else cfg.saved[key], env_name(key))
@@ -876,13 +878,14 @@ def create_app(store: Optional[Store] = None) -> FastAPI:
         limit, too_big = min(limits, key=lambda item: item[0])
         if limit <= 0:
             raise Error(too_big, 507)
-        hub.claim_upload(code, display, x_upload, song)
+        claim = hub.claim_upload(code, display, x_upload, song)
         (folder / room).mkdir(parents=True, exist_ok=True)
         name = f"{room}/{song}-{secrets.token_hex(6)}{ext}"
         size = 0
         try:
             with open(folder / name, "wb") as out:
                 async for chunk in request.stream():
+                    hub.check_upload(code, display, song, claim)
                     size += len(chunk)
                     if size > limit:
                         raise Error(too_big, 413)
@@ -892,10 +895,11 @@ def create_app(store: Optional[Store] = None) -> FastAPI:
             if ext == ".webm":
                 await asyncio.to_thread(make_seekable, folder / name)
                 size = (folder / name).stat().st_size
+            hub.finish_upload(code, display, song, claim)
             recording = store.add_recording(code, song, name, size)
         except BaseException:
             quiet_unlink(folder / name)
-            hub.release_upload(code, display, song)
+            hub.release_upload(code, display, song, claim)
             raise
         return await changed(code, {"id": recording})
 
@@ -1265,7 +1269,7 @@ def create_app(store: Optional[Store] = None) -> FastAPI:
         artist, entry = " ".join((body.artist or "").split())[:200], lib.get(body.id)
         if entry is None:
             raise Error("That song isn't in the library anymore", 404)
-        store.save_library_edit(entry["id"], title, artist)  # saved first, so a fix shown is a fix kept
+        store.save_library_edit(str(entry["path"]), title, artist)  # saved first, so a fix shown is a fix kept
         try:
             entry = lib.rename(entry["id"], title, artist)
         except KeyError:  # deleted a moment ago
@@ -1294,10 +1298,11 @@ def create_app(store: Optional[Store] = None) -> FastAPI:
                     continue  # nothing to swap in as the title
             if body.action == "undo":
                 title = None
-            plan.append((entry["id"], title, new_artist))
-        store.save_library_edits(plan)  # saved first, so fixes shown are fixes kept
+            plan.append((entry, title, new_artist))
+        # Saved first, so fixes shown are fixes kept.
+        store.save_library_edits([(str(entry["path"]), title, artist) for entry, title, artist in plan])
         fixed = []
-        for song, title, artist in plan:
+        for song, title, artist in [(entry["id"], title, artist) for entry, title, artist in plan]:
             try:
                 entry = lib.rename(song, title, artist)
             except KeyError:
@@ -1343,12 +1348,12 @@ def create_app(store: Optional[Store] = None) -> FastAPI:
     @app.delete("/api/admin/library/songs", dependencies=[Depends(admin)])
     def admin_delete_song(id: str):
         try:
-            song = the_library().delete(id)
+            path = the_library().delete(id)
         except OSError:
             raise Error("The server can't delete that file. Is the folder read-only?", 409)
-        if song is None:
+        if path is None:
             raise Error("That song isn't in the library anymore", 404)
-        store.save_library_edit(song, None)
+        store.save_library_edit(path, None)
         return {"ok": True}
 
     @app.get("/api/admin/downloads", dependencies=[Depends(admin)])

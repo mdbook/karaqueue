@@ -26,7 +26,7 @@ More than one folder? Separate them with `:` (`;` on Windows), or add them on th
 
 Files named some other way? Each folder on the Library tab has a Naming button. Write how its files are named, like `{title} - {artist}`, and KaraQueue shows how many songs fit and what they'd be called before you save. `{skip}` leaves a part out, like a track number, and `/` steps into the folder above, so `{artist}/{title}` reads `ABBA/Waterloo.mp3` and `{artist}/{skip} - {title}` reads `ABBA/01 - Waterloo.mp3`. Files the pattern doesn't fit keep the name KaraQueue guesses for them.
 
-For the odd ones out, tick songs in the list and fix them together: give them all one artist, swap title and artist, or undo your fixes. When you edit one song, Look up asks [MusicBrainz](https://musicbrainz.org) for its real title and artist; pick one to fill them in. Fixes made by hand always win over a folder's naming, and none of this renames a file.
+For the odd ones out, tick songs in the list and fix them together: give them all one artist, swap title and artist, or undo your fixes. When you edit one song, Look up asks [MusicBrainz](https://musicbrainz.org) for its real title and artist; pick one to fill them in. Fixes made by hand always win over a folder's naming, and none of this renames a file. They belong to the file, so they stay when you add or remove another folder. Moving or renaming a file, or its folder, leaves its fix behind.
 
 Songs only play from a link the room hands its screens for the song that's on. Each link works for one room and runs out after a few hours, so a room code doesn't open up the whole library. Downloaded YouTube songs work the same way.
 

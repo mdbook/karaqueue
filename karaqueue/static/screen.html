@@ -154,6 +154,8 @@
     meters = !!msg.meters;
     onSound({ display: msg.sound, leader: msg.leader });
     syncRecording();
+    moveOn().catch(() => {});
+    retryUploads();
   }
 
   function applySettings(s) {
@@ -187,7 +189,7 @@
     switch (msg.action) {
       case "play": if (ready) deck.play(); break;
       case "pause": if (ready) deck.pause(); break;
-      case "restart": if (ready) { deck.restart(); doneSong = null; syncRecording(); } break;
+      case "restart": if (ready) { deck.restart(); doneSong = endedSong = null; syncRecording(); } break;
       case "seek": if (ready && Number.isFinite(msg.time)) { lastSeek = performance.now(); deck.seek(msg.time); } break;
       case "identify": identify(); break;
       case "fullscreen": goFullscreen().catch(() => showStart("fullscreen")); break;
@@ -450,20 +452,47 @@
     report();
   }
 
+  // Keeps trying until the server has the take or refuses it for good. That always ends: the server
+  // answers 404 once the song has been over for a while.
+  const unsaved = new Set(); // takes still on their way
   async function upload(take) {
     const query = "?display=" + encodeURIComponent(displayId) + "&song=" + take.song;
-    try {
-      const res = await fetch("/api/rooms/" + code + "/recordings" + query, {
-        method: "POST",
-        headers: { "Content-Type": recType.split(";")[0], "X-Upload": uploadKey || "" },
-        body: new Blob(take.chunks, { type: recType }),
-      });
-      if (!res.ok) {
-        const data = await res.json().catch(() => ({}));
-        flash(typeof data.detail === "string" ? data.detail : "Couldn't save that recording.");
+    const body = new Blob(take.chunks, { type: recType });
+    unsaved.add(take);
+    for (let wait = 5000, again = false; ; wait = Math.min(wait * 2, 30000), again = true) {
+      let status = 0, data = {};
+      take.abort = new AbortController();
+      try {
+        const res = await fetch("/api/rooms/" + code + "/recordings" + query, {
+          method: "POST",
+          headers: { "Content-Type": recType.split(";")[0], "X-Upload": uploadKey || "" },
+          body, signal: take.abort.signal,
+        });
+        if (res.ok) break;
+        status = res.status;
+        data = await res.json().catch(() => ({}));
+      } catch {
+        // The connection dropped: status stays 0.
       }
-    } catch {
-      flash("Couldn't save that recording.");
+      if (status === 409 && again) break; // an earlier try got there, only its answer was lost
+      // 403 with recording on means the key is from before a reconnect; the next welcome brings a new
+      // one. 507 is a full server, which trying again doesn't fix.
+      const later = status === 0 || (status === 403 && display.record) || [408, 425, 429].includes(status)
+        || (status >= 500 && status !== 507);
+      if (!later) {
+        flash(typeof data.detail === "string" ? data.detail : "Couldn't save that recording.");
+        break;
+      }
+      if (!again) flash("Couldn't save that recording yet. Trying again…");
+      await new Promise((r) => { take.wake = r; setTimeout(r, wait); });
+    }
+    unsaved.delete(take);
+  }
+  // Back in touch with the server: an upload from before the drop may never finish, so start it over.
+  function retryUploads() {
+    for (const take of unsaved) {
+      take.abort.abort();
+      if (take.wake) take.wake();
     }
   }
 
@@ -745,6 +774,23 @@
   // At the end of a song the screen moves the show along: as host when opened from the host's
   // browser, otherwise as a screen the host let in. Either way it names the song that ended, so
   // the server ignores it if the show already moved on and two screens can't double-skip.
+  // That also makes it safe to say again, so it's kept until the show has moved on: with the
+  // connection down at the end of a song, it goes out once the screen is back.
+  let endedSong = null;
+  async function moveOn() {
+    if (endedSong === null) return;
+    const song = endedSong, me = keys.get(code);
+    if (!me || me.role !== "host") return send({ type: "ended", song }); // refresh() sees the show move on
+    try {
+      await api("POST", "/rooms/" + code + "/next", { after: song });
+    } catch (e) {
+      if (e.status >= 400 && e.status < 500 && e.status !== 429 && endedSong === song) endedSong = null; // refused for good
+      throw e;
+    }
+    if (endedSong === song) endedSong = null;
+  }
+  setInterval(() => moveOn().catch(() => {}), 5000);
+
   const finished = act(async () => {
     if (monitor) return;
     if (rec) { doneSong = rec.song; stopRecording(true); }
@@ -752,9 +798,8 @@
     const ended = loadedSong;
     await breather(ended);
     if (loadedSong !== ended) return; // the host moved on while it counted down
-    const me = keys.get(code);
-    if (me && me.role === "host") await api("POST", "/rooms/" + code + "/next", { after: loadedSong });
-    else send({ type: "ended", song: loadedSong });
+    endedSong = ended;
+    await moveOn();
   });
 
   // The host's pause between songs: a countdown over the picture before the show moves on. If the
@@ -908,6 +953,7 @@
       if (e.status === 404) return roomGone();
       throw e;
     }
+    if (!state.now_playing || state.now_playing.id !== endedSong) endedSong = null; // the show moved on
     render();
     showStuck();
     clearTimeout(gettingTimer);
@@ -919,7 +965,7 @@
   // The room was ended or never existed: say so across the whole screen and stop playing.
   function roomGone() {
     if (deck) deck.stop();
-    deck = null; loadedSong = null;
+    deck = null; loadedSong = endedSong = null;
     if (rec) stopRecording(false);
     $("gone-code").textContent = code;
     $("gone").hidden = false;

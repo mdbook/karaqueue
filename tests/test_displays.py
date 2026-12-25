@@ -197,7 +197,7 @@ const deck = { time: () => pos, state: () => status, seek: (t) => { pos = t; },
   audio: (volume, quiet) => { assert.equal(volume, 80); muted = quiet; } };
 let uploadKey;
 const localStorage = { setItem() {} }, screenKey = "test", showPairing = () => {}, syncRecording = () => {};
-const applySettings = () => {};
+const applySettings = () => {}, moveOn = async () => {}, retryUploads = () => {};
 """ + sync + welcome + audio + command + """
 onWelcome({ sound: "", leader: "first-screen" });
 applyAudio();
@@ -265,6 +265,133 @@ for (const leader of ["first-screen", "second-screen"]) {
 }
 """
     subprocess.run(["node", "-e", script], capture_output=True, text=True, check=True)
+
+
+@pytest.mark.skipif(not shutil.which("node"), reason="needs node")
+def test_a_screen_whose_connection_drops_sends_the_songs_end_and_its_recording_again():
+    page = (STATIC / "screen.html").read_text()
+    uploads = page[page.index("  // Keeps trying until"):page.index("  // Record the song that's on")]
+    ending = page[page.index("  let endedSong = null;"):page.index("  // The host's pause between songs")]
+    welcome = page[page.index("  function onWelcome"):page.index("  function applySettings")]
+    refresh = page[page.index("  const refresh = act("):page.index("  // The room was ended or never existed")]
+    script = """
+const assert = require("assert/strict");
+const code = "ROOM22", displayId = "tv-1234abcd", recType = "audio/webm;codecs=opus", monitor = false;
+const display = { record: true }, localStorage = { setItem() {} }, screenKey = "test";
+let uploadKey = "old-key", meters = false, rec = null, doneSong = null, loadedSong = 7, gettingTimer = null;
+let state = { now_playing: { id: 7 } }, server = { now_playing: { id: 7 } };
+let online = true, me = null, sent = [], posts = [], refusal = null, answers = [], puts = [], flashes = [];
+const ticks = [], setInterval = (fn) => ticks.push(fn);
+const waits = [], setTimeout = (fn, ms) => waits.push(ms); // no wait ever runs out by itself here
+const settle = () => new Promise((r) => setImmediate(r));
+const act = (fn) => async (...args) => { try { await fn(...args); } catch (e) { flashes.push(e.message); } };
+const flash = (text) => flashes.push(text), keys = { get: () => me };
+const send = (msg) => { if (online) sent.push(msg); };
+const api = async (method, path, body) => {
+  if (method === "GET") return server;
+  const status = online ? refusal : 0;
+  if (status !== null) throw Object.assign(new Error("no"), { status });
+  posts.push(body.after);
+};
+const fetch = async (url, options) => {
+  puts.push(options.headers["X-Upload"]);
+  const status = answers.shift();
+  if (status === "hang") return new Promise((_, no) => options.signal.addEventListener("abort", () => no(new Error("aborted"))));
+  if (!status) throw new Error("offline");
+  return { ok: status === 200, status, json: async () => ({ detail: "refused " + status }) };
+};
+const breather = async () => {}, stopRecording = () => {}, showPairing = () => {}, onSound = () => {}, syncRecording = () => {};
+const render = () => {}, showStuck = () => {}, syncVideo = async () => {}, roomGone = () => {}, clearTimeout = () => {};
+""" + uploads + ending + welcome + refresh + """
+(async () => {
+  // A screen the host let in: the end goes out on the welcome, and again until the show moves on.
+  online = false;
+  await finished();
+  assert.deepEqual(sent, []);
+  online = true;
+  onWelcome({ upload: "new-key" });
+  assert.deepEqual(sent, [{ type: "ended", song: 7 }]);
+  await refresh(); // still on: that one could have been lost too
+  ticks.forEach((tick) => tick());
+  assert.equal(sent.length, 2);
+  server = { now_playing: { id: 8 } };
+  await refresh();
+  ticks.forEach((tick) => tick());
+  assert.equal(sent.length, 2);
+
+  // A screen in the host's own browser does the same over the API.
+  me = { role: "host" };
+  loadedSong = 8;
+  online = false;
+  await finished();
+  online = true;
+  onWelcome({ upload: "new-key" });
+  await settle();
+  assert.deepEqual(posts, [8]);
+  onWelcome({ upload: "new-key" });
+  await settle();
+  assert.deepEqual(posts, [8]);
+  refusal = 403; // refused for good: said once, not every five seconds
+  await finished();
+  refusal = null;
+  ticks.forEach((tick) => tick());
+  await settle();
+  assert.deepEqual(posts, [8]);
+
+  // A recording: offline, then the old key, then a server error, then saved with the new key.
+  const take = () => ({ song: 7, chunks: ["sound"] });
+  const run = async (list) => {
+    answers = list; puts = []; flashes = []; uploadKey = "old-key";
+    const done = upload(take());
+    await settle();
+    for (let i = 1; i < list.length; i++) { onWelcome({ upload: "key-" + i }); await settle(); }
+    await done;
+    assert.equal(unsaved.size, 0);
+    assert.equal(answers.length, 0);
+    return flashes;
+  };
+  assert.deepEqual(await run([0, 403, 502, 200]), ["Couldn't save that recording yet. Trying again…"]);
+  assert.deepEqual(puts, ["old-key", "key-1", "key-2", "key-3"]);
+  // One stuck in the dead connection is dropped and sent again.
+  waits.length = 0;
+  answers = ["hang", 200];
+  const stuck = upload(take());
+  await settle();
+  onWelcome({ upload: "new-key" });
+  await settle();
+  assert.equal(answers.length, 1);
+  onWelcome({ upload: "new-key" });
+  await stuck;
+  // The first try was saved and only the answer got lost: nothing to complain about.
+  assert.equal((await run([0, 409])).length, 1);
+  // Refusals that won't change stop it right away.
+  for (const no of [404, 409, 413, 507]) assert.deepEqual(await run([no]), ["refused " + no]);
+  display.record = false;
+  assert.deepEqual(await run([403]), ["refused 403"]);
+  process.exit(0);
+})().catch((e) => { console.error(e); process.exit(1); });
+"""
+    done = subprocess.run(["node", "-e", script], capture_output=True, text=True, timeout=30)
+    assert done.returncode == 0, done.stderr
+
+
+def test_a_screen_sending_a_recording_again_takes_over_from_its_unfinished_upload():
+    async def check():
+        hub, code, host = room()
+        hub.store.screen_record(code, "tv-screen", True)
+        screen = await admit(hub, code, host, "tv-screen")
+        key = screen.messages[0]["upload"]
+        first = hub.claim_upload(code, "tv-screen", key, 7)
+        second = hub.claim_upload(code, "tv-screen", key, 7)  # the first is stuck in a dead connection
+        with pytest.raises(Error):
+            hub.finish_upload(code, "tv-screen", 7, first)
+        hub.release_upload(code, "tv-screen", 7, first)  # giving up late doesn't free the second's spot
+        hub.finish_upload(code, "tv-screen", 7, second)
+        hub.release_upload(code, "tv-screen", 7, first)
+        with pytest.raises(Error) as err:
+            hub.claim_upload(code, "tv-screen", key, 7)
+        assert err.value.status == 409
+    asyncio.run(check())
 
 
 def test_mic_levels_go_only_to_watching_hosts_and_screens_send_them_only_while_watched():

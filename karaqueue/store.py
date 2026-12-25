@@ -682,7 +682,8 @@ class Store:
     # -- library title fixes, and names for downloaded songs -----------------------
 
     def library_edits(self) -> dict:
-        """Library song id -> (title, artist) an admin typed in, over what the file name says."""
+        """Song file's full path -> (title, artist) an admin typed in, over what the file name says.
+        Older versions saved the song's library id instead; the library converts those."""
         with self.lock:
             return {r["song"]: (r["title"], r["artist"]) for r in self.db.execute("SELECT * FROM library_edits")}
 
@@ -1212,8 +1213,12 @@ class Store:
 
     def song_ended(self, code: str, song_id: int) -> None:
         """A screen the host let in played `song_id` to the end: on to the next singer, unless the
-        show already moved on. Screens can't skip anything else."""
+        show already moved on. Screens can't skip anything else.
+
+        A screen that lost its connection keeps this message and sends it when it's back, which can
+        be the next evening. Then it's the first visit of a new night, not last night going on."""
         with self.lock:
+            self.maybe_new_night(code)  # before _advance, which marks the room as used
             self._advance(code, song_id)
 
     def _advance(self, code: str, after: Optional[int]) -> None:
@@ -1221,6 +1226,9 @@ class Store:
             room = self._room(code)
             if after is not None and (room["current_song_id"] or 0) != after:
                 return
+            # Screens move the show along over their socket, with nobody touching the room. That's a
+            # party going on, so it counts as use, or a kept room would start a new night mid-party.
+            self.db.execute("UPDATE rooms SET touched_at = ? WHERE id = ?", (time.time(), room["id"]))
             if room["current_song_id"]:
                 self.db.execute("UPDATE songs SET status = 'done', ended_at = ? WHERE id = ?",
                                 (time.time(), room["current_song_id"]))

@@ -18,7 +18,7 @@ import urllib.parse
 import urllib.request
 import zipfile
 from pathlib import Path
-from typing import Iterator, Optional
+from typing import Callable, Iterator, Optional
 
 from .store import Error
 
@@ -174,25 +174,65 @@ def folder_keys(paths: list) -> list:
     return keys
 
 
+def file_there(path: Path) -> bool:
+    """is_file(), but a file we can't get at (no permission, a network drive that dropped) isn't
+    there, where is_file() raises for some of those."""
+    try:
+        return path.is_file()
+    except OSError:
+        return False
+
+
 class Library:
     """One or more folders of songs. With one folder a song's id is its path inside it; with
     several it's "<folder name>/<path>", and an old bare path still finds its song."""
     # ponytail: rescans every folder at most once a minute and searches in memory.
     # Fine for tens of thousands of files; add a proper index if libraries get bigger.
     def __init__(self, roots: str, rescan_after: float = 60, ffmpeg: Optional[str] = "ffmpeg",
-                 edits: Optional[dict] = None, rules: Optional[dict] = None):
+                 edits: Optional[dict] = None, rules: Optional[dict] = None,
+                 save_edits: Optional[Callable[[list], None]] = None):
         paths = [p for p in roots.split(os.pathsep) if p.strip()]
         self.folders = [{"key": key, "root": Path(p).resolve()} for key, p in zip(folder_keys(paths), paths)]
         self.root = self.folders[0]["root"]
         self.rescan_after = rescan_after
         self.ffmpeg = shutil.which(ffmpeg) if ffmpeg else None
-        self.edits = dict(edits or {})  # song id -> (title, artist) an admin fixed
+        # A song's file -> (title, artist) an admin fixed. Not by song id: ids change when a second
+        # folder is added or removed, and the fixes would come loose.
+        self.edits = dict(edits or {})
+        self.save_edits = save_edits  # keeps converted fixes: takes (song, title, artist), title None to forget
+        self._convert_edits()
         self.rules: dict = {}  # folder path -> naming rule pattern
         self.set_rules(rules or {})
         self.entries: dict = {}
         self.by_rel: dict = {}
         self.scanned = 0.0
         self.lock = threading.Lock()
+
+    def _convert_edits(self) -> None:
+        """Move fixes saved by song id, as older versions did, to the song's file. An id is read the
+        way ids work with the folders there are now, then the way they work with one folder or
+        several, for fixes that came loose before. One whose file isn't there (a drive that's
+        unplugged, a folder that was removed) waits for the next try."""
+        old = [song for song in self.edits if not os.path.isabs(song)]
+        if not old:
+            return
+        whole = lambda song: [f["root"] / song for f in self.folders]
+        keyed = lambda song: [f["root"] / song[len(f["key"]) + 1:] for f in self.folders
+                              if song.startswith(f["key"] + "/")]
+        changes = []
+        # Every fix that reads right today goes first, so one that came loose can't replace it.
+        for places in ((keyed, whole) if len(self.folders) > 1 else (whole, keyed)):
+            for song in old:
+                path = next((str(p) for p in places(song) if file_there(p)), None) if song in self.edits else None
+                if path is None:
+                    continue
+                fix = self.edits.pop(song)
+                changes.append((song, None, None))
+                if path not in self.edits:
+                    self.edits[path] = fix
+                    changes.append((path, *fix))
+        if changes and self.save_edits:
+            self.save_edits(changes)
 
     def set_rules(self, rules: dict) -> None:
         """Naming rules by folder path. Bad patterns are left out, so a typo can't empty the library."""
@@ -214,6 +254,7 @@ class Library:
         with self.lock:
             if time.monotonic() - self.scanned < self.rescan_after and self.scanned:
                 return
+            self._convert_edits()
             entries, by_rel = {}, {}
             several = len(self.folders) > 1
             for folder in self.folders:
@@ -245,7 +286,7 @@ class Library:
                             size = (here / name).stat().st_size + (entry["cdg"].stat().st_size if entry["kind"] == "cdg" else 0)
                         except OSError:
                             continue
-                        title, artist = self.edits.get(prefix + rel) or self.guess(root, rel)
+                        title, artist = self.edits.get(str(here / name)) or self.guess(root, rel)
                         entries[prefix + rel] = {"id": prefix + rel, "title": title, "artist": artist,
                                                  "folder": folder["key"], "root": root, "path": here / name,
                                                  "bytes": size, **entry}
@@ -274,7 +315,7 @@ class Library:
         hits.sort(key=lambda e: (e["artist"].lower(), e["title"].lower(), e["id"]))
         return {"total": len(hits), "songs": [
             {"id": e["id"], "title": e["title"], "artist": e["artist"], "kind": e["kind"], "folder": e["folder"],
-             "bytes": e["bytes"], "edited": e["id"] in self.edits} for e in hits[offset:offset + limit]]}
+             "bytes": e["bytes"], "edited": str(e["path"]) in self.edits} for e in hits[offset:offset + limit]]}
 
     def folder_stats(self) -> list:
         self._scan()
@@ -300,7 +341,7 @@ class Library:
                 continue
             fits += 1
             if len(examples) < limit:
-                examples.append({"file": rel, "title": found[0], "artist": found[1], "edited": entry["id"] in self.edits})
+                examples.append({"file": rel, "title": found[0], "artist": found[1], "edited": str(entry["path"]) in self.edits})
         # A file the rule doesn't fit keeps the name KaraQueue guesses from it.
         return {"songs": len(mine), "fits": fits, "examples": examples, "misses": misses[:5]}
 
@@ -310,15 +351,15 @@ class Library:
         if entry is None:
             raise KeyError(song)
         if title is None:
-            self.edits.pop(entry["id"], None)
+            self.edits.pop(str(entry["path"]), None)
             title, artist = self.guess(entry["root"], entry["path"].relative_to(entry["root"]).as_posix())
         else:
-            self.edits[entry["id"]] = (title, artist)
+            self.edits[str(entry["path"])] = (title, artist)
         entry["title"], entry["artist"] = title, artist
         return entry
 
     def delete(self, song: str) -> Optional[str]:
-        """Delete a song's file (and its lyrics file). Returns the id it had, or None if unknown."""
+        """Delete a song's file (and its lyrics file). Returns the path it had, or None if unknown."""
         entry = self.get(song)
         if entry is None:
             return None
@@ -327,8 +368,8 @@ class Library:
             entry["cdg"].unlink(missing_ok=True)
         with self.lock:
             self.entries.pop(entry["id"], None)
-            self.edits.pop(entry["id"], None)
-        return entry["id"]
+            self.edits.pop(str(entry["path"]), None)
+        return str(entry["path"])
 
     def counts(self, rescan: bool = False) -> dict:
         """How many songs of each kind the library has, for the admin page."""

@@ -250,6 +250,43 @@ def test_a_quiet_kept_room_starts_a_new_night_by_itself(room):
     assert not store.maybe_new_night("NOPE22")
 
 
+def test_a_show_that_moves_along_by_itself_keeps_a_kept_room_in_use(room):
+    store, code, host = room
+    alex = join(store, code, "Alex")
+    for title in ("Africa", "Rosanna", "Hold the Line"):
+        store.add_song(code, alex, title, "Toto")
+    store.set_options(code, host, {"keep": True})
+    store.next(code, host)
+    first = store.state(code)["now_playing"]["id"]
+    touched = lambda: store._room(code)["touched_at"]
+    age(store, code, 11 / 24)  # nearly the 12 hours that start a new night
+    before = touched()
+    store.song_ended(code, first)  # only the screen is talking to the server
+    assert touched() > before + 10 * 3600
+    assert not store.maybe_new_night(code)
+    assert store.state(code)["now_playing"]["title"] == "Rosanna"
+    assert len(store.me(code, alex)["songs"]) == 1
+    # A late message about a song that's long over isn't the show moving on.
+    age(store, code, 11 / 24)
+    before = touched()
+    store.song_ended(code, first)
+    assert touched() == before
+
+
+def test_a_songs_end_sent_the_next_evening_starts_a_new_night(room):
+    store, code, host = room
+    alex = join(store, code, "Alex")
+    for title in ("Africa", "Rosanna"):
+        store.add_song(code, alex, title, "Toto")
+    store.set_options(code, host, {"keep": True})
+    store.next(code, host)
+    first = store.state(code)["now_playing"]["id"]
+    age(store, code, 1)
+    store.song_ended(code, first)  # the screen kept it while its connection was down
+    assert store.state(code)["now_playing"] is None
+    assert store.me(code, alex)["songs"] == []
+
+
 def test_a_new_night_goes_in_the_order_people_turn_up(room):
     store, code, host = room
     alex, sam, kim = join(store, code, "Alex"), join(store, code, "Sam"), join(store, code, "Kim")

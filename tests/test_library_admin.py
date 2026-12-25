@@ -1,3 +1,7 @@
+import errno
+from pathlib import Path
+
+import pytest
 from fastapi.testclient import TestClient
 
 from karaqueue.app import create_app
@@ -72,6 +76,90 @@ def test_folders_songs_fixes_and_deletes(tmp_path, monkeypatch):
     client.delete("/api/admin/library/folders", params={"path": str(pop)})
     assert client.get("/api/config").json()["library"] is False
     assert client.get("/api/admin/library/songs").status_code == 404
+
+
+def two_folders(tmp_path):
+    """Two folders with the same name, so their ids are told apart by a number, and a song each."""
+    first, second = tmp_path / "a" / "Pop", tmp_path / "b" / "Pop"
+    for folder in (first, second):
+        folder.mkdir(parents=True)
+        (folder / "Toto - Africa.mp4").write_bytes(b"1")
+    return first, second
+
+
+def names(client):
+    return {s["id"]: (s["title"], s["edited"]) for s in client.get("/api/admin/library/songs").json()["songs"]}
+
+
+def test_name_fixes_stay_when_a_folder_is_added_or_removed(tmp_path, monkeypatch):
+    first, second = two_folders(tmp_path)
+    store = Store()
+    client = admin_client(monkeypatch, tmp_path, store)
+    add = lambda folder: client.post("/api/admin/library/folders", json={"value": str(folder)})
+    remove = lambda folder: client.delete("/api/admin/library/folders", params={"path": str(folder)})
+    add(first)
+    client.patch("/api/admin/library/songs", json={"id": "Toto - Africa.mp4", "title": "First"})
+    add(second)
+    assert names(client) == {"Pop/Toto - Africa.mp4": ("First", True), "Pop-2/Toto - Africa.mp4": ("Africa", False)}
+    client.post("/api/admin/library/songs/fix", json={"ids": ["Pop-2/Toto - Africa.mp4"], "action": "artist", "artist": "TOTO"})
+    client.patch("/api/admin/library/songs", json={"id": "Pop-2/Toto - Africa.mp4", "title": "Second"})
+    remove(first)
+    assert names(client) == {"Toto - Africa.mp4": ("Second", True)}
+    add(first)
+    assert names(client) == {"Pop/Toto - Africa.mp4": ("Second", True), "Pop-2/Toto - Africa.mp4": ("First", True)}
+    # Undoing and deleting forget the fix for good.
+    client.patch("/api/admin/library/songs", json={"id": "Pop/Toto - Africa.mp4", "title": None})
+    client.delete("/api/admin/library/songs", params={"id": "Pop-2/Toto - Africa.mp4"})
+    assert store.library_edits() == {}
+
+
+def test_name_fixes_from_older_versions_are_converted(tmp_path, monkeypatch):
+    first, second = two_folders(tmp_path)
+    (first / "Mystery.mp4").write_bytes(b"1")
+    store = Store()
+    store.save_setting("media_dir", f"{first}:{second}")
+    store.save_library_edits([
+        ("Toto - Africa.mp4", "Came loose", ""),  # from when there was one folder, and fixed again since
+        ("Pop/Toto - Africa.mp4", "First", ""),
+        ("Pop-2/Toto - Africa.mp4", "Second", ""),
+        ("Mystery.mp4", "Found it", "Someone"),  # came loose when the second folder was added
+        ("Pop/Unplugged.mp4", "Later", "")])
+    client = admin_client(monkeypatch, tmp_path, store)
+    # Converted as the server starts, before anyone changes the folders.
+    assert store.library_edits() == {
+        str(first / "Toto - Africa.mp4"): ("First", ""), str(second / "Toto - Africa.mp4"): ("Second", ""),
+        str(first / "Mystery.mp4"): ("Found it", "Someone"), "Pop/Unplugged.mp4": ("Later", "")}
+    client.delete("/api/admin/library/folders", params={"path": str(second)})
+    assert names(client) == {"Toto - Africa.mp4": ("First", True), "Mystery.mp4": ("Found it", True)}
+    # A file that comes back gets its fix, here with one folder and an id from when there were two.
+    (first / "Unplugged.mp4").write_bytes(b"1")
+    again = admin_client(monkeypatch, tmp_path, store)
+    assert names(again)["Unplugged.mp4"] == ("Later", True)
+
+
+@pytest.mark.parametrize("error", [PermissionError(errno.EACCES, "no"), OSError(errno.ESTALE, "stale"),
+                                   OSError(errno.EIO, "broken")])
+def test_a_song_folder_that_cant_be_read_keeps_its_fixes_and_the_server_starts(tmp_path, monkeypatch, error):
+    pop = tmp_path / "Pop"
+    pop.mkdir()
+    (pop / "Toto - Africa.mp4").write_bytes(b"1")
+    store = Store()
+    store.save_setting("media_dir", str(pop))
+    store.save_library_edits([("Toto - Africa.mp4", "Fixed", "")])
+    real = Path.is_file
+
+    def is_file(path, **options):
+        if pop in path.parents:
+            raise error
+        return real(path, **options)
+
+    with monkeypatch.context() as broken:
+        broken.setattr(Path, "is_file", is_file)
+        client = admin_client(monkeypatch, tmp_path, store)
+        names(client)  # a scan tries again
+        assert store.library_edits() == {"Toto - Africa.mp4": ("Fixed", "")}
+    # Once the folder is back, so is the fix.
+    assert names(admin_client(monkeypatch, tmp_path, store)) == {"Toto - Africa.mp4": ("Fixed", True)}
 
 
 def test_downloaded_songs_are_listed_by_name_and_deleted_one_at_a_time(tmp_path, monkeypatch):

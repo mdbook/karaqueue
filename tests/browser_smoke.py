@@ -349,6 +349,7 @@ def run_checks(base_url, output):
         landing.get_by_label("Color theme").select_option("sunset")
         shot(landing, "home-mobile")
         check_your_rooms(browser)
+        check_dropped_connection(browser)
         assert not errors, errors
         print(
             json.dumps(
@@ -450,6 +451,71 @@ def check_your_rooms(browser, admin_password="design-test-only"):
         context.close()
 
 
+def wait_until(page, condition, seconds=30):
+    # Not wait_for_function: it uses eval inside the page, which the Content-Security-Policy blocks.
+    for _ in range(seconds * 10):
+        if page.evaluate(condition):
+            return
+        page.wait_for_timeout(100)
+    raise AssertionError("Never happened: " + condition)
+
+
+def check_dropped_connection(browser):
+    """A song ends while the screen is cut off from the server: once it's back, the show moves on and
+    the recording is saved. Once as a screen the host let in, once in the host's own browser."""
+    for own_browser in (False, True):
+        room = call("POST", "/api/rooms", {"name": "Bad Wi-Fi"})
+        code, host = room["code"], room["host_token"]
+        base = f"/api/rooms/{code}"
+        maya = call("POST", base + "/singers", {"name": "Maya"})["token"]
+        for title in ("Africa", "Rosanna"):
+            call("POST", base + "/songs", {"title": title, "artist": "Toto", "media": "Toto - Africa.mp4"}, maya)
+        call("POST", base + "/next", {}, host)
+        first = call("GET", base)["now_playing"]["id"]
+
+        context = browser.new_context(viewport={"width": 1280, "height": 720}, reduced_motion="reduce")
+        tv = context.new_page()
+        track(tv)
+        down, sockets = [], []
+
+        def on_socket(ws):
+            if down:
+                ws.close()
+                return
+            ws.connect_to_server()
+            sockets.append(ws)
+
+        tv.route_web_socket("**/ws/*", on_socket)
+        tv.route("**/api/**", lambda route: route.abort() if down else route.continue_())
+        if own_browser:
+            tv.goto(BASE)
+            tv.evaluate("([k, v]) => localStorage.setItem(k, JSON.stringify(v))",
+                        ["kq:" + code, {"role": "host", "token": host}])
+        tv.goto(BASE + "/r/" + code + "/screen")
+        if not own_browser:
+            expect(tv.locator("#pairing")).to_be_visible()
+            [waiting] = call("GET", base + "/waiting", token=host)
+            call("POST", f"{base}/waiting/{waiting['id']}", {"value": True}, host)
+        wait_until(tv, f"!!uploadKey && loadedSong === {first}")
+        call("PATCH", f"{base}/displays/{tv.evaluate('displayId')}", {"record": True}, host)
+        wait_until(tv, "display.record")
+
+        down.append(True)
+        for ws in sockets:
+            ws.close()
+        wait_until(tv, "sock.readyState === 3")
+        # The mic is never opened here, so hand over a made-up take the way stopRecording does.
+        tv.evaluate("song => { upload({ song, chunks: [new Blob(['made-up sound'])] }); finished(); }", first)
+        wait_until(tv, "endedSong !== null && unsaved.size === 1")
+        assert call("GET", base)["now_playing"]["id"] == first
+        down.clear()
+        expect(tv.locator("#now")).to_contain_text("Rosanna", timeout=30000)
+        wait_until(tv, "unsaved.size === 0")
+        assert call("GET", base)["now_playing"]["title"] == "Rosanna"
+        assert [r["title"] for r in call("GET", base + "/recordings", token=maya)] == ["Africa"]
+        context.close()
+
+
 @contextmanager
 def preview_server(fill_library=None, admin_password="design-test-only", **settings):
     root = Path(__file__).resolve().parents[1]
@@ -525,5 +591,6 @@ if __name__ == "__main__":
     )
     args = parser.parse_args()
     args.screenshots.mkdir(parents=True, exist_ok=True)
-    with preview_server() as base_url:
-        run_checks(base_url, args.screenshots)
+    with tempfile.TemporaryDirectory(prefix="karaqueue-takes-") as takes:
+        with preview_server(KARAQUEUE_RECORDINGS_DIR=takes) as base_url:
+            run_checks(base_url, args.screenshots)

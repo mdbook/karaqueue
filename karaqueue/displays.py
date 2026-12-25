@@ -138,8 +138,8 @@ class Hub:
         self.displays: Dict[str, Dict[str, dict]] = {}
         # room code -> waiting id -> {"ws", "display", "name", "code", "info"}, oldest first
         self.waiting: Dict[str, Dict[str, dict]] = {}
-        # room code -> (display id, song id) pairs already saved, so each screen saves a song once
-        self.uploaded: Dict[str, Set[tuple]] = {}
+        # room code -> (display id, song id) -> (claim, saved yet), so each screen saves a song once
+        self.uploaded: Dict[str, Dict[tuple, tuple]] = {}
         # room code -> host sockets showing mic meters. Screens send levels only while there's one.
         self.watchers: Dict[str, Set[WebSocket]] = {}
         self.monitors: Dict[str, Set[WebSocket]] = {}  # singers' phones showing the lyrics, by room
@@ -413,20 +413,35 @@ class Hub:
                     if not await _try_send(monitor, clock):
                         self.monitors.get(code, set()).discard(monitor)
 
-    def claim_upload(self, code: str, display_id: str, upload: str, song: int) -> None:
+    def claim_upload(self, code: str, display_id: str, upload: str, song: int) -> str:
         """Check a screen may save a recording of `song`, and hold that spot: each screen saves
-        each song once. `release_upload` gives the spot back if the save fails."""
+        each song once. Returns the claim that `finish_upload` marks saved and `release_upload`
+        gives back. A screen trying again takes over from its own unfinished upload: when the
+        connection drops, the server can go on waiting for the rest of the first one."""
         display = self.displays.get(code.upper(), {}).get(display_id)
         if not (display and upload and display["settings"]["record"]
                 and secrets.compare_digest(display["upload"], upload)):
             raise Error("This screen isn't recording", 403)
-        done = self.uploaded.setdefault(code.upper(), set())
-        if (display_id, song) in done:
+        uploads = self.uploaded.setdefault(code.upper(), {})
+        if uploads.get((display_id, song), ("", False))[1]:
             raise Error("This screen already saved that song", 409)
-        done.add((display_id, song))
+        claim = secrets.token_hex(8)
+        uploads[(display_id, song)] = (claim, False)
+        return claim
 
-    def release_upload(self, code: str, display_id: str, song: int) -> None:
-        self.uploaded.get(code.upper(), set()).discard((display_id, song))
+    def check_upload(self, code: str, display_id: str, song: int, claim: str) -> None:
+        """Stop an upload whose spot a newer one took over."""
+        if self.uploaded.get(code.upper(), {}).get((display_id, song), ("", False))[0] != claim:
+            raise Error("This screen sent that song again", 409)
+
+    def finish_upload(self, code: str, display_id: str, song: int, claim: str) -> None:
+        self.check_upload(code, display_id, song, claim)
+        self.uploaded[code.upper()][(display_id, song)] = (claim, True)
+
+    def release_upload(self, code: str, display_id: str, song: int, claim: str) -> None:
+        uploads = self.uploaded.get(code.upper(), {})
+        if uploads.get((display_id, song), ("", False))[0] == claim:
+            del uploads[(display_id, song)]
 
     def list(self, code: str) -> list:
         return [_public(display_id, d) for display_id, d in self.displays.get(code.upper(), {}).items()]

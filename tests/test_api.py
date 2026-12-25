@@ -1,3 +1,4 @@
+import asyncio
 import contextlib
 import time
 
@@ -322,6 +323,43 @@ def test_a_recording_screen_saves_performances_for_the_singer(tmp_path, monkeypa
     assert client.delete(f"/api/rooms/{code}/singers/{alex_id}", headers=host).status_code == 200
     assert list(tmp_path.rglob("*.webm")) == []
     assert client.delete(f"/api/rooms/{code}/recordings/{rec['id']}", headers=host).status_code == 404
+
+
+def test_an_upload_stops_when_the_screen_sends_that_song_again(tmp_path, monkeypatch):
+    monkeypatch.setenv("KARAQUEUE_RECORDINGS_DIR", str(tmp_path))
+    app = create_app(Store())
+    client = TestClient(app)
+    room = client.post("/api/rooms", json={"name": "Friday"}).json()
+    code, host = room["code"], bearer(room["host_token"])
+    alex = bearer(client.post(f"/api/rooms/{code}/singers", json={"name": "Alex"}).json()["token"])
+    song = client.post(f"/api/rooms/{code}/songs", headers=alex, json={"title": "Africa", "artist": "Toto"}).json()["id"]
+    client.post(f"/api/rooms/{code}/next", headers=host)
+    chunks, answers = [], []
+
+    with client.websocket_connect(f"/ws/{code}") as tv:
+        tv.send_json({"type": "hello", "display": {"id": "tv-1234abcd"}, "host": room["host_token"]})
+        upload = tv.receive_json()["upload"]
+        client.patch(f"/api/rooms/{code}/displays/tv-1234abcd", headers=host, json={"record": True})
+
+        # TestClient reads a whole body before sending it, so this one talks to the app directly.
+        async def receive():
+            chunks.append(b"sound")
+            if len(chunks) == 2:  # the newer upload arrives while this one is still coming in
+                app.state.hub.claim_upload(code, "tv-1234abcd", upload, song)
+            return {"type": "http.request", "body": b"sound", "more_body": len(chunks) < 5}
+
+        async def send(message):
+            if message["type"] == "http.response.start":
+                answers.append((message["status"], len(chunks)))
+
+        path = f"/api/rooms/{code}/recordings"
+        asyncio.run(app({
+            "type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1", "method": "POST", "scheme": "http",
+            "path": path, "raw_path": path.encode(), "root_path": "", "query_string": f"display=tv-1234abcd&song={song}".encode(),
+            "headers": [(b"host", b"testserver"), (b"content-type", b"audio/ogg"), (b"x-upload", upload.encode())],
+            "client": ("testclient", 50000), "server": ("testserver", 80)}, receive, send))
+    assert answers == [(409, 2)]  # it didn't wait for the rest
+    assert list(tmp_path.rglob("*.ogg")) == []
 
 
 def test_deleting_recordings_stays_in_the_folder_and_survives_a_stuck_file(tmp_path, monkeypatch, caplog):
