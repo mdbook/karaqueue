@@ -324,7 +324,8 @@ def create_app(store: Optional[Store] = None) -> FastAPI:
 
     def downloads() -> Optional[Downloads]:
         return cached("downloads", (cfg.get("downloads_dir"), cfg.get("ytdlp"), cfg.get("ytdlp_format"),
-                                    int(cfg.get("downloads_max_gb") * 1024 ** 3)), Downloads)
+                                    int(cfg.get("downloads_max_gb") * 1024 ** 3),
+                                    cfg.get("downloads_song_mb") * 1024 ** 2, FREE_DISK_FLOOR), Downloads)
 
     def recordings_dir() -> Optional[Path]:
         return Path(cfg.get("recordings_dir")) if cfg.get("recordings_dir") else None

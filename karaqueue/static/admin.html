@@ -354,7 +354,7 @@
           h("div", { class: "facts" }, h("span", {}, h("strong", {}, d.files), " songs"),
             h("span", {}, size(d.bytes) + " of " + size(d.max_bytes)),
             d.pending ? h("span", {}, d.pending + " downloading") : null),
-          h("div", { class: "row" }, h("button", { class: "ghost small", type: "button", disabled: !d.files,
+          h("div", { class: "row" }, h("button", { class: "ghost small", type: "button", disabled: !d.bytes,
             onclick: act(async () => {
               if (!confirm("Delete every downloaded song? They download again the next time someone queues them.")) return;
               render(await call("DELETE", "/downloads"));
@@ -669,7 +669,7 @@
     $("rescan").hidden = !data.library;
     $("songs-section").hidden = !data.library;
     $("dl-section").hidden = !data.downloads;
-    if (data.downloads) loadDownloads();
+    if (data.downloads) loadDownloads(data.places.some((p) => p.kind === "downloads" && p.bytes));
     $("save-section").hidden = !data.saving;
     $("save-folder").textContent = data.save_folder || "";
     if (data.saving && !refreshSaves) {
@@ -839,9 +839,9 @@
   $("song-filter").oninput = () => { clearTimeout(songTimer); songTimer = setTimeout(() => loadSongs(), 250); };
   $("more-songs").onclick = () => loadSongs(true);
 
-  const loadDownloads = act(async () => {
+  const loadDownloads = act(async (anything) => {
     const files = await call("GET", "/downloads");
-    $("clear-downloads").disabled = !files.length;
+    $("clear-downloads").disabled = !anything;  // half-done leftovers can be cleared too, with no songs
     show("downloads", files.length ? files.map((f) => h("li", {},
       h("div", { class: "grow" },
         h("div", {}, f.title || f.video_id, f.artist ? h("span", { class: "muted" }, " · " + f.artist) : null),

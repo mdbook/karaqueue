@@ -37,6 +37,7 @@ Install [yt-dlp](https://github.com/yt-dlp/yt-dlp) with a JavaScript runtime (`p
 - Every YouTube song gets downloaded to the server the moment it's requested. By the time it comes up it plays from disk, so it can go to any speaker, gets recorded with its music, has no ads, and keeps playing if the internet drops. If a song comes up before it's done, the screen says it's getting the song ready and starts it the moment the file lands. Lots of karaoke channels don't let their videos play outside youtube.com, so with downloads on the screen never uses YouTube's player, unless the download itself fails.
 - Guests can search YouTube from the request form without an API key. The server runs two searches at a time and remembers answers for 15 minutes, since a party tends to search the same songs.
 - Each room downloads at most `KARAQUEUE_DOWNLOADS_PER_HOUR` new songs an hour, so one room can't flood the downloads folder or get your server's address blocked by YouTube. Songs already on the server don't count, guests can still queue songs past it, and the song that's on always downloads.
+- A song bigger than `KARAQUEUE_DOWNLOADS_SONG_MB` (500 by default) is stopped while it downloads, live streams aren't downloaded, and downloading stops while the disk has less than 1 GB free. A download that fails, or takes longer than 15 minutes, cleans up after itself, and the reason goes to the server log. Clear downloads on the admin page also removes anything a stopped server left half-done.
 
 ## Saving songs into the library
 

@@ -19,7 +19,7 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from typing import Optional
+from typing import Callable, Optional
 
 from .media import parse
 from .store import Error
@@ -32,17 +32,29 @@ EXTENSIONS = (".mp4", ".webm", ".m4a")
 DEFAULT_FORMAT = ("bv*[height<=1080][vcodec^=avc1]+ba[ext=m4a]/bv*[height<=1080][ext=mp4]+ba[ext=m4a]"
                   "/b[ext=mp4]/bv*[height<=1080]+ba/b")
 RETRY_AFTER = 600
+GIVE_UP = 900  # seconds one download may take
+LOOK_EVERY = 1  # seconds between looks at how big a running download has got
 
 
 class Downloads:
+    # Scratch folders in use right now. Shared by every Downloads, since one replaced by a settings
+    # change still finishes the songs it started, and clearing mustn't pull those out from under it.
+    busy: set = set()
+
     def __init__(self, folder: str, command: str = "yt-dlp", fmt: str = DEFAULT_FORMAT,
-                 max_bytes: int = 10 * 1024 ** 3, workers: int = 2):
+                 max_bytes: int = 10 * 1024 ** 3, song_bytes: int = 500 * 1024 ** 2,
+                 keep_free: int = 1024 ** 3, workers: int = 2):
         self.folder = Path(folder)
         self.folder.mkdir(parents=True, exist_ok=True)
+        self.scratch = self.folder / ".downloading"
         sweep(self.folder, HALF_DONE)
+        sweep(self.scratch)
         self.command = command
         self.fmt = fmt
         self.max_bytes = max_bytes
+        # A song bigger than the whole folder would be trimmed as soon as it landed, then fetched again.
+        self.song_bytes = min(song_bytes, max_bytes)
+        self.keep_free = keep_free
         self.lock = threading.Lock()
         self.wake = threading.Condition(self.lock)
         self.waiting: list = []  # heap of (priority, arrival, video id): lowest priority number goes first
@@ -120,25 +132,52 @@ class Downloads:
         return None
 
     def _download(self, video_id: str) -> None:
+        # Each download works in a scratch folder of its own, so whatever yt-dlp leaves behind
+        # goes with it, however the download ends.
+        work = self.scratch / f"{video_id}-{secrets.token_hex(4)}"
+        self.busy.add(work)
         try:
+            self._check_disk()
+            work.mkdir(parents=True, exist_ok=True)
             # Only ever a YouTube watch URL built from a checked id: guests never get to point
             # the server at an address of their choosing.
             result = run(
                 [self.command, "--quiet", "--no-warnings", "--no-progress", "--no-playlist",
+                 # A live stream has no end, so it would only ever stop at a limit.
+                 "--match-filters", "!is_live", "--max-filesize", str(self.song_bytes),
                  "-f", self.fmt, "--merge-output-format", "mp4",
-                 "-o", str(self.folder / f"{video_id}.%(ext)s"),
+                 # % starts a yt-dlp template field, so one in the folder's name has to be doubled.
+                 "-o", str(work).replace("%", "%%") + f"/{video_id}.%(ext)s",
                  "--", f"https://www.youtube.com/watch?v={video_id}"],
-                timeout=900)
-            if result.returncode != 0 or not self.ready(video_id):
-                raise RuntimeError(result.stderr.strip()[-300:] or "no playable file came out")
+                timeout=GIVE_UP, watch=lambda: self._check(work))
+            made = next((work / (video_id + ext) for ext in EXTENSIONS if (work / (video_id + ext)).is_file()), None)
+            if result.returncode != 0 or made is None:
+                # yt-dlp skips a live stream or a video over --max-filesize without saying so, with --quiet.
+                raise RuntimeError(result.stderr.strip()[-300:] or "no playable file came out. It may be live, "
+                                   f"or bigger than {self.song_bytes // 1024 ** 2} MB")
+            self._check(work)
+            made.replace(self.folder / made.name)
             self._trim()
         except Exception as exc:
             log.warning("Couldn't download %s: %s", video_id, exc)
             with self.lock:
                 self.failed[video_id] = time.time()
         finally:
+            shutil.rmtree(work, ignore_errors=True)
+            self.busy.discard(work)
             with self.lock:
                 self.pending.discard(video_id)
+
+    def _check_disk(self) -> None:
+        if shutil.disk_usage(self.folder).free < self.keep_free:
+            raise RuntimeError("the server's disk is nearly full")
+
+    def _check(self, work: Path) -> None:
+        """Raise if a download has outgrown the limit or the disk. --max-filesize alone isn't enough:
+        yt-dlp applies it to video and sound separately, and not at all when YouTube doesn't say the size."""
+        if song_size(work) > self.song_bytes:
+            raise RuntimeError(f"it's bigger than {self.song_bytes // 1024 ** 2} MB")
+        self._check_disk()
 
     def touch(self, path: Path) -> None:
         # Playing a file marks it recently used, so the cache trims the ones nobody sings.
@@ -151,8 +190,12 @@ class Downloads:
         return [p for p in self.folder.iterdir() if p.is_file() and p.suffix in EXTENSIONS]
 
     def usage(self) -> dict:
+        """How many songs there are, and the space they and any half-done downloads take."""
         files = self._files()
-        return {"files": len(files), "bytes": sum(p.stat().st_size for p in files),
+        half_done = [p for p in self.folder.iterdir() if HALF_DONE.search(p.name) and p not in files]
+        # os.walk, since it shrugs when a download finishes and its folder goes away mid-look.
+        half_done += [Path(at, name) for at, _, names in os.walk(self.scratch) for name in names]
+        return {"files": len(files), "bytes": sum(size_of(p) for p in files + half_done),
                 "max_bytes": self.max_bytes, "pending": len(self.pending)}
 
     def songs(self) -> list:
@@ -171,9 +214,12 @@ class Downloads:
         return True
 
     def clear(self) -> None:
-        """Delete every downloaded song. They come back the next time someone queues them."""
+        """Delete every downloaded song, and what stopped downloads left behind. Downloads still
+        running are left alone. Songs come back the next time someone queues them."""
         for path in self._files():
             path.unlink(missing_ok=True)
+        sweep(self.folder, HALF_DONE, older_than=float("-inf"))
+        sweep(self.scratch, older_than=float("-inf"), skip=self.busy)
 
     def _trim(self) -> None:
         files = self._files()
@@ -235,13 +281,23 @@ def readable(text: Optional[str]) -> str:
     return " ".join((text or "").encode(errors="ignore").decode().split())
 
 
-def run(args: list, timeout: float) -> subprocess.CompletedProcess:
+def run(args: list, timeout: float, watch: Optional[Callable[[], None]] = None) -> subprocess.CompletedProcess:
     """subprocess.run, but a timeout ends yt-dlp's helpers too (it runs ffmpeg to merge video and
-    sound), not just yt-dlp, so a stuck download can't leave an ffmpeg running for good."""
+    sound), not just yt-dlp, so a stuck download can't leave an ffmpeg running for good.
+    `watch` is called every so often while it runs, and ends it the same way by raising."""
     proc = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
                             start_new_session=os.name == "posix")
+    deadline = time.monotonic() + timeout
     try:
-        out, err = proc.communicate(timeout=timeout)
+        while True:
+            left = max(0, deadline - time.monotonic())
+            try:
+                out, err = proc.communicate(timeout=min(left, LOOK_EVERY) if watch else left)
+                break
+            except subprocess.TimeoutExpired:
+                if watch is None or time.monotonic() >= deadline:
+                    raise subprocess.TimeoutExpired(args, timeout)
+                watch()
     except BaseException:
         if os.name == "posix":
             try:
@@ -254,16 +310,38 @@ def run(args: list, timeout: float) -> subprocess.CompletedProcess:
     return subprocess.CompletedProcess(args, proc.returncode, out, err)
 
 
-# What yt-dlp leaves while it works: partial files, and the video and sound halves before merging.
-HALF_DONE = re.compile(r"\.(part|ytdl)$|\.f\d+\.\w+$")
+def size_of(path: Path) -> int:
+    """A file's size, or 0 for a folder or a file that went away while we looked."""
+    try:
+        return path.stat().st_size if path.is_file() else 0
+    except OSError:
+        return 0
 
 
-def sweep(folder: Path, only: Optional[re.Pattern] = None, older_than: float = 3600) -> None:
+def song_size(work: Path) -> int:
+    """How big the song in a scratch folder has got. While yt-dlp merges, the song is there twice:
+    as its video and sound halves, and as the merged file (id.temp.mp4, then id.mp4). Count it once."""
+    halves = merged = 0
+    for path in work.iterdir():
+        bits = path.name.split(".")
+        if len(bits) == 2 or bits[1:2] == ["temp"]:
+            merged = max(merged, size_of(path))
+        else:
+            halves += size_of(path)
+    return max(halves, merged)
+
+
+# What yt-dlp leaves while it works: partial files and fragments, the video and sound halves before
+# merging, and the merged file until it's done. Older versions left these next to the songs.
+HALF_DONE = re.compile(r"^[\w-]{11}\.(f[\w-]+\.\w+|temp\.\w+|.+\.(part|ytdl|part-Frag\d+))$")
+
+
+def sweep(folder: Path, only: Optional[re.Pattern] = None, older_than: float = 3600, skip=()) -> None:
     """Clear what a server stopped mid-download left behind. Only old things, since a downloader
     replaced by a settings change may still be busy with new ones (a download gives up after 15 minutes)."""
     cutoff = time.time() - older_than
     try:
-        leftovers = [p for p in folder.iterdir() if only is None or only.search(p.name)]
+        leftovers = [p for p in folder.iterdir() if (only is None or only.search(p.name)) and p not in skip]
     except OSError:
         return
     for path in leftovers:

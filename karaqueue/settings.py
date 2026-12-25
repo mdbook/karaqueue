@@ -72,6 +72,9 @@ SETTINGS = [
      "Where yt-dlp keeps downloaded songs. Empty turns downloading off."),
     ("downloads_max_gb", float, 10.0, "YouTube", "Downloads folder size (GB)",
      "The songs played longest ago go first."),
+    ("downloads_song_mb", int, 500, "YouTube", "Biggest downloaded song (MB)",
+     "A download that gets bigger than this is stopped and deleted. A four minute 1080p video is about 60. "
+     "The server also always leaves 1 GB of the disk free."),
     ("downloads_per_hour", int, 200, "YouTube", "New downloads per room per hour",
      "Songs not on the server yet that one room can download in an hour. Songs past that still queue and download later."),
     ("ytdlp", str, "yt-dlp", "YouTube", "yt-dlp command",
@@ -148,7 +151,8 @@ CHOICES = {"new_rooms": {"accounts": "Account holders", "anyone": "Anyone"},
                       "tailscale": "Tailscale Funnel"}}
 ROLES = ("admin", "host")
 LIMITS = {"songs_per_singer": (1, 1000), "name_limit": (1, 200), "code_length": (5, 12),
-          "rate_limit": (0, 100), "room_days": (0, 36500), "downloads_max_gb": (0.1, 100000), "recording_max_mb": (1, 10000),
+          "rate_limit": (0, 100), "room_days": (0, 36500), "downloads_max_gb": (0.1, 100000),
+          "downloads_song_mb": (1, 100000), "recording_max_mb": (1, 10000),
           "recordings_room_mb": (1, 1000000), "recordings_max_gb": (0.1, 100000),
           "singers_per_room": (1, 10000), "screens_per_address": (1, 12), "conversions": (1, 64), "downloads_per_hour": (1, 10000),
           "saves_per_hour": (1, 1000), "save_max_mb": (1, 100000), "ddns_minutes": (1, 1440), "router_port": (0, 65535),

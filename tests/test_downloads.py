@@ -482,3 +482,147 @@ def test_the_playing_video_keeps_priority_zero_and_polls_do_not_grow_the_heap(tm
     assert len(dl.waiting) == size  # polls change nothing
     assert dl.rank.get(x, 0) == 0
     hold.unlink()
+
+
+# A yt-dlp that starts a file, then does what FAKE_THEN says. It never honors --max-filesize, like
+# the real one when YouTube doesn't say how big a video is.
+MESSY = """#!{python}
+import os, sys, time
+args = sys.argv[1:]
+then = os.environ["FAKE_THEN"]
+if then == "live" and "!is_live" in args:
+    sys.exit(0)  # skipped without a word, like yt-dlp
+out = args[args.index("-o") + 1].replace("%%", "%")
+part = open(out.replace("%(ext)s", "f137.mp4.part"), "wb")
+part.write(b"v" * 1000)
+part.flush()
+open(os.environ["FAKE_STARTED"], "w").close()
+if then == "fail":
+    sys.exit("ERROR: gave up")
+if then == "merge":  # the halves and the merged file are all there for a moment
+    for name in ("f251.webm", "temp.mp4", "mp4"):
+        open(out.replace("%(ext)s", name), "wb").write(b"v" * 600)
+    time.sleep(1)
+    sys.exit(0)
+if then == "big":  # comes out whole, before anyone looks
+    open(out.replace("%(ext)s", "mp4"), "wb").write(b"v" * 5000)
+    sys.exit(0)
+end = time.time() + 30
+while time.time() < end:  # "grow", "live" and "stall"
+    if then != "stall":
+        part.write(b"v" * 1000)
+        part.flush()
+    time.sleep(0.02)
+"""
+
+
+def messy(tmp_path, monkeypatch, then, **limits):
+    """A downloader using MESSY, its folder, and the file that shows up once yt-dlp is under way."""
+    path = tmp_path / "messy-yt-dlp"
+    path.write_text(MESSY.format(python=sys.executable))
+    path.chmod(path.stat().st_mode | stat.S_IEXEC)
+    monkeypatch.setenv("FAKE_THEN", then)
+    monkeypatch.setenv("FAKE_STARTED", str(tmp_path / "started"))
+    monkeypatch.setattr("karaqueue.downloads.LOOK_EVERY", 0.05, raising=False)
+    folder = tmp_path / "100% dl"  # a % in the folder can't confuse yt-dlp's -o template
+    return Downloads(str(folder), command=str(path), **limits), folder, tmp_path / "started"
+
+
+def left_in(folder):
+    return sorted(p.name for p in folder.rglob("*") if p.is_file())
+
+
+def fetch_and_fail(downloads, folder, video="dQw4w9WgXcQ"):
+    downloads.fetch(video)
+    assert wait_for(lambda: downloads.status(video) != "pending", 10)
+    assert downloads.status(video) == "failed"
+    assert left_in(folder) == []
+
+
+@pytest.mark.parametrize("then", ["grow", "big"])
+def test_an_oversized_download_is_stopped_and_deleted(tmp_path, monkeypatch, caplog, then):
+    downloads, folder, started = messy(tmp_path, monkeypatch, then, song_bytes=3000)
+    fetch_and_fail(downloads, folder)
+    assert started.exists() and "it's bigger than" in caplog.text
+
+
+def test_the_size_cap_counts_a_song_once_while_its_halves_merge(tmp_path, monkeypatch):
+    # 1600 bytes of halves, plus the merged copy: 2800 on disk, but not a 2800 byte song.
+    downloads, folder, _ = messy(tmp_path, monkeypatch, "merge", song_bytes=2000)
+    downloads.fetch("dQw4w9WgXcQ")
+    assert wait_for(lambda: downloads.status("dQw4w9WgXcQ") != "pending", 10)
+    assert downloads.status("dQw4w9WgXcQ") == "ready" and left_in(folder) == ["dQw4w9WgXcQ.mp4"]
+
+
+def test_a_failed_download_leaves_nothing_behind(tmp_path, monkeypatch):
+    downloads, folder, started = messy(tmp_path, monkeypatch, "fail")
+    folder.joinpath("aaaaaaaaaaa.mp4").write_bytes(b"another song")
+    downloads.fetch("dQw4w9WgXcQ")
+    assert wait_for(lambda: downloads.status("dQw4w9WgXcQ") == "failed")
+    assert started.exists() and left_in(folder) == ["aaaaaaaaaaa.mp4"]
+
+
+def test_a_download_that_times_out_leaves_nothing_behind(tmp_path, monkeypatch, caplog):
+    monkeypatch.setattr("karaqueue.downloads.GIVE_UP", 1)
+    downloads, folder, started = messy(tmp_path, monkeypatch, "stall")
+    fetch_and_fail(downloads, folder)
+    assert started.exists() and "timed out after 1 seconds" in caplog.text
+
+
+def test_live_streams_are_not_downloaded(tmp_path, monkeypatch):
+    downloads, folder, started = messy(tmp_path, monkeypatch, "live")
+    fetch_and_fail(downloads, folder)
+    assert not started.exists()
+
+
+def test_downloads_leave_the_disk_its_last_gigabyte(tmp_path, monkeypatch, caplog):
+    free = {"before": 0, "after": 0}
+    started = tmp_path / "started"
+    monkeypatch.setattr("karaqueue.downloads.shutil.disk_usage",
+                        lambda path: SimpleNamespace(free=free["after" if started.exists() else "before"]))
+    downloads, folder, _ = messy(tmp_path, monkeypatch, "big")
+    free["before"] = 1024 ** 3 - 1
+    fetch_and_fail(downloads, folder)
+    assert not started.exists() and "disk is nearly full" in caplog.text  # never even started
+    # Room before, too little once it's down.
+    caplog.clear()
+    free["before"] = 1024 ** 3
+    fetch_and_fail(downloads, folder, "aaaaaaaaaaa")
+    assert started.exists() and "disk is nearly full" in caplog.text
+    # And one that fills the disk while it runs is stopped, not left to finish.
+    started.unlink()
+    caplog.clear()
+    monkeypatch.setenv("FAKE_THEN", "stall")
+    fetch_and_fail(downloads, folder, "bbbbbbbbbbb")
+    assert started.exists() and "disk is nearly full" in caplog.text
+
+
+def test_clearing_downloads_removes_idle_leftovers_but_not_a_running_download(tmp_path, monkeypatch):
+    first, folder, started = messy(tmp_path, monkeypatch, "stall")
+    first.fetch("dQw4w9WgXcQ")
+    assert wait_for(started.exists)
+    # A settings change replaced the downloader while that song was still coming down.
+    downloads = Downloads(str(folder))
+    stopped = folder / ".downloading" / "aaaaaaaaaaa-0badcafe"
+    stopped.mkdir(parents=True)
+    (stopped / "aaaaaaaaaaa.mp4.part").write_bytes(b"12345")
+    # Older versions left these right in the folder.
+    for name in ("bbbbbbbbbbb.mp4.part", "bbbbbbbbbbb.f251-1.webm", "bbbbbbbbbbb.temp.mp4",
+                 "bbbbbbbbbbb.f137.mp4.part-Frag3", "bbbbbbbbbbb.f137.mp4.ytdl", "ccccccccccc.mp4", "notes.txt"):
+        (folder / name).write_bytes(b"12345")
+    assert downloads.usage()["bytes"] == 1000 + 7 * 5  # leftovers count, someone else's notes don't
+    downloads.clear()
+    assert left_in(folder) == ["dQw4w9WgXcQ.f137.mp4.part", "notes.txt"]
+    assert not stopped.exists()
+    first.close()
+
+
+def test_the_biggest_download_is_a_setting(tmp_path, monkeypatch):
+    monkeypatch.setenv("KARAQUEUE_DOWNLOADS_DIR", str(tmp_path / "dl"))
+    monkeypatch.setenv("KARAQUEUE_DOWNLOADS_SONG_MB", "7")
+    made = []
+    monkeypatch.setattr("karaqueue.app.Downloads", lambda *a: made.append(Downloads(*a)) or made[-1])
+    TestClient(create_app(Store())).get("/api/config")
+    assert made[0].song_bytes == 7 * 1024 ** 2 and made[0].keep_free == 1024 ** 3
+    # A song bigger than the whole folder would only be trimmed and fetched again, over and over.
+    assert Downloads(str(tmp_path / "small"), max_bytes=1000).song_bytes == 1000
