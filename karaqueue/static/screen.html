@@ -1078,6 +1078,8 @@
         flash("The host removed this screen.");
         hello();
       }
+      // The host links were reset. The host's own browser gets its new key a moment later, so wait for that.
+      else if (msg.type === "hello-again") setTimeout(hello, 2000);
       else if (msg.type === "error" && msg.detail && msg.waiting) notLetIn(msg);
       else if (msg.type === "error" && msg.detail) flash(msg.detail);
     },

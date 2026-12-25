@@ -32,7 +32,7 @@ Songs only play from a link the room hands its screens for the song that's on. E
 
 ## Downloading YouTube songs
 
-Install [yt-dlp](https://github.com/yt-dlp/yt-dlp) with a JavaScript runtime (`pip install "yt-dlp[default,deno]"`) and ffmpeg, so it can join HD video and audio, then set `KARAQUEUE_DOWNLOADS_DIR`. The Docker image already has all of it. YouTube breaks old yt-dlp versions every so often, so if downloads stop working, update yt-dlp (or pull a fresh image). Then:
+Install [yt-dlp](https://github.com/yt-dlp/yt-dlp) with a JavaScript runtime (`pip install "yt-dlp[default,deno]"`) and ffmpeg, so it can join HD video and audio, then set `KARAQUEUE_DOWNLOADS_DIR`. The Docker image already has all of it. YouTube breaks old yt-dlp versions every so often, so if downloads stop working, update yt-dlp (with Docker, see [Updating](install.md#updating)). Then:
 
 - Every YouTube song gets downloaded to the server the moment it's requested. By the time it comes up it plays from disk, so it can go to any speaker, gets recorded with its music, has no ads, and keeps playing if the internet drops. If a song comes up before it's done, the screen says it's getting the song ready and starts it the moment the file lands. Lots of karaoke channels don't let their videos play outside youtube.com, so with downloads on the screen never uses YouTube's player, unless the download itself fails.
 - Guests can search YouTube from the request form without an API key. The server runs two searches at a time and remembers answers for 15 minutes, since a party tends to search the same songs.
@@ -41,7 +41,9 @@ Install [yt-dlp](https://github.com/yt-dlp/yt-dlp) with a JavaScript runtime (`p
 
 ## Saving songs into the library
 
-The downloads folder is a cache: it trims the songs played longest ago. To keep a song for good, save it into the library. With yt-dlp installed and a library folder set up, the admin page's Library tab and the host page's Add a song view both get a Save songs box: search YouTube or paste a link, check the title and artist, and Save. Songs download one at a time, show up in the library a moment later, and from then on guests find them in library search like any other song, with no internet needed.
+The downloads folder is a cache: it trims the songs played longest ago. To keep a song for good, save it into the library. With yt-dlp installed and a library folder the server can write to, the admin page's Library tab and the host page's Add a song view both get a Save songs box: search YouTube or paste a link, check the title and artist, and Save. Songs download one at a time, show up in the library a moment later, and from then on guests find them in library search like any other song, with no internet needed.
+
+The Docker setup mounts `./songs` read-only, so the box stays hidden there at first. To turn it on, set `KARAQUEUE_SAVE_DIR=/data/saved` in `.env` and run `docker compose up -d`, or drop `:ro` from the songs mount in `compose.yaml` and let the container's user (uid 1000) write to the folder.
 
 Saved songs are named `Artist - Title [video id].mp4`, so the library reads the names right and saving the same video twice just finds the first. They go into a `YouTube` folder inside your first library folder, or into `KARAQUEUE_SAVE_DIR` if you set it (handy when the library is mounted read-only); that folder joins the library by itself. A song already in the downloads folder is copied over instead of downloaded again. Each room's host can save `KARAQUEUE_SAVES_PER_HOUR` new songs an hour (10 by default; admins aren't limited), and set `KARAQUEUE_WHO_SAVES=admins` if only admins should save. Songs bigger than `KARAQUEUE_SAVE_MAX_MB` (500 by default) aren't saved, at most 20 saves wait their turn at once, and saving stops while the disk has less than 1 GB free, checked before and after each download. A save that fails cleans up after itself; the host sees a short reason and the details go to the server log.
 

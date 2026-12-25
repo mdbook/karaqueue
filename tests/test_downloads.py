@@ -1,3 +1,4 @@
+import os
 import stat
 import sys
 import time
@@ -239,6 +240,34 @@ def test_songs_saved_from_youtube_join_the_library_for_good(tmp_path, monkeypatc
     assert client.put("/api/admin/settings/who_saves", headers=admin, json={"value": "admins"}).status_code == 200
     assert client.get("/api/config").json()["saving"] is False
     assert client.post(f"/api/rooms/{code}/saves", headers=host, json={"video": "aaaaaaaaaaa", "title": "x"}).status_code == 403
+
+
+def test_saving_isnt_offered_when_the_folder_is_read_only(tmp_path, monkeypatch):
+    songs = tmp_path / "songs"
+    songs.mkdir()
+    monkeypatch.setenv("KARAQUEUE_MEDIA_DIR", str(songs))
+    monkeypatch.setenv("KARAQUEUE_YTDLP", fake_ytdlp(tmp_path))
+    monkeypatch.setenv("KARAQUEUE_ADMIN_PASSWORD", "correct horse")
+    monkeypatch.setenv("KARAQUEUE_ALLOWED_FOLDERS", str(tmp_path))
+    # Like a :ro mount. Not chmod, which doesn't stop root, and CI runs the tests as root.
+    access = os.access
+    monkeypatch.setattr(os, "access", lambda path, mode, **kw: not (mode & os.W_OK and str(path).startswith(str(songs)))
+                        and access(path, mode, **kw))
+    client = TestClient(create_app(Store()))
+    room = client.post("/api/rooms", json={"name": "Friday"}).json()
+    code, host = room["code"], {"Authorization": "Bearer " + room["host_token"]}
+    admin = {"Authorization": "Bearer " + client.post("/api/admin/login", json={"password": "correct horse"}).json()["token"]}
+    config = client.get("/api/config").json()
+    assert config["saving"] is False and config["youtube_search"] is True  # search only needs yt-dlp
+    assert client.get("/api/admin/library", headers=admin).json()["saving"] is False
+    res = client.post(f"/api/rooms/{code}/saves", headers=host, json={"video": "dQw4w9WgXcQ", "title": "Africa"})
+    assert res.status_code == 409 and "read-only" in res.json()["detail"]
+    assert not (songs / "YouTube").exists()
+
+    # A folder of its own that can be written to turns it on.
+    assert client.put("/api/admin/settings/save_dir", headers=admin, json={"value": str(tmp_path / "saved")}).status_code == 200
+    assert client.get("/api/config").json()["saving"] is True
+    assert client.get("/api/admin/library", headers=admin).json()["saving"] is True
 
 
 def test_a_separate_save_folder_is_part_of_the_library(tmp_path, monkeypatch):

@@ -290,10 +290,11 @@ def main() -> None:
     log_file = setup_logging(data / "logs")
     quiet_windows_children()
     trust_bundled_tools()
-    if sys.platform.startswith("linux") and getattr(sys, "frozen", False):
-        # Ubuntu 24.04 and others stop the web view's sandbox from starting, which would leave
-        # an empty window. The window only shows this app's own pages.
-        os.environ.setdefault("QTWEBENGINE_DISABLE_SANDBOX", "1")
+    if (sys.platform.startswith("linux") and getattr(sys, "frozen", False)
+            and "QTWEBENGINE_DISABLE_SANDBOX" not in os.environ and not sandbox_starts()):
+        # Without this the window would stay empty. It only shows this app's own pages.
+        log.warning("This system doesn't let the web view's sandbox start, so the window runs without it")
+        os.environ["QTWEBENGINE_DISABLE_SANDBOX"] = "1"
     try:
         preferred = int(os.environ.get("KARAQUEUE_PORT") or 8000)
     except ValueError:
@@ -318,6 +319,33 @@ def main() -> None:
             pass
     finally:
         server.stop()
+
+
+def sandbox_starts() -> bool:
+    """Whether the web view's sandbox can start on this Linux: it needs a user namespace it has full
+    rights in. Some systems turn those off, and Ubuntu 24.04 hands one out with no rights in it, so
+    try it for real, in a child process that ends right after. Chromium won't sandbox root at all."""
+    if os.geteuid() == 0:
+        return False
+    import ctypes
+
+    new_user, new_pid, new_net = 0x10000000, 0x20000000, 0x40000000  # CLONE_NEW* in <sched.h>
+    uid, gid = os.getuid(), os.getgid()
+    try:
+        libc = ctypes.CDLL(None)
+        pid = os.fork()  # main() calls this before it starts any thread
+    except OSError:
+        return False
+    if pid == 0:
+        failed = 1
+        try:
+            if libc.unshare(new_user) == 0:
+                for name, text in (("setgroups", "deny"), ("uid_map", f"{uid} {uid} 1"), ("gid_map", f"{gid} {gid} 1")):
+                    Path("/proc/self", name).write_text(text)
+                failed = int(libc.unshare(new_pid | new_net) != 0)
+        finally:
+            os._exit(failed)
+    return os.waitpid(pid, 0)[1] == 0
 
 
 def window_problem(env=os.environ, platform: str = sys.platform) -> Optional[str]:

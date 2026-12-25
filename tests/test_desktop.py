@@ -1,5 +1,11 @@
+import hashlib
+import importlib.util
+import io
+import json
 import os
 import socket
+import sys
+import zipfile
 from pathlib import Path
 
 import pytest
@@ -107,6 +113,98 @@ def test_first_run_goes_to_the_setup_link_and_pages_stay_on_this_server(api):
     api.go("/admin")
     api.go("https://elsewhere.example")
     assert api._window.loaded == ["http://127.0.0.1:8123/admin#setup=" + "a" * 32, "http://127.0.0.1:8123/admin"]
+
+
+@pytest.mark.parametrize("starts,already,expected", [(True, None, None), (False, None, "1"), (True, "1", "1")])
+def test_the_linux_sandbox_is_off_only_where_it_cant_start(starts, already, expected, tmp_path, monkeypatch):
+    class Ready:
+        local = "http://127.0.0.1:8123"
+        start = stop = lambda self: None
+
+    seen = []
+    monkeypatch.setenv("KARAQUEUE_PORT", "8123")
+    monkeypatch.setenv("QTWEBENGINE_DISABLE_SANDBOX", "")  # so whatever main() sets is undone after the test
+    if already is None:
+        monkeypatch.delenv("QTWEBENGINE_DISABLE_SANDBOX")
+    else:
+        monkeypatch.setenv("QTWEBENGINE_DISABLE_SANDBOX", already)
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setattr(desktop, "prepare", lambda: tmp_path)
+    monkeypatch.setattr(desktop, "setup_logging", lambda folder: folder / "karaqueue.log")
+    monkeypatch.setattr(desktop, "free_port", lambda port, host: port)
+    monkeypatch.setattr(desktop, "Server", Ready)
+    monkeypatch.setattr(desktop, "sandbox_starts", lambda: starts, raising=False)
+    monkeypatch.setattr(desktop, "run_window", lambda *a: seen.append(os.environ.get("QTWEBENGINE_DISABLE_SANDBOX")))
+    desktop.main()
+    assert seen == [expected]
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="Linux only")
+def test_the_sandbox_check_tries_it_for_real_and_never_for_root(monkeypatch):
+    assert desktop.sandbox_starts() in (True, False)  # depends on the machine, but it always answers
+    monkeypatch.setattr(os, "geteuid", lambda: 0)
+    assert desktop.sandbox_starts() is False
+
+
+@pytest.fixture
+def fetch(tmp_path, monkeypatch):
+    """desktop-build/fetch_tools.py with a made-up internet: `fetch.wheels` and `fetch.asset` are what it serves."""
+    path = Path(__file__).resolve().parents[1] / "desktop-build" / "fetch_tools.py"
+    spec = importlib.util.spec_from_file_location("fetch_tools", path)
+    tools = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(tools)
+
+    def wheel(member):
+        out = io.BytesIO()
+        with zipfile.ZipFile(out, "w") as z:
+            z.writestr(member, b"program")
+        return out.getvalue()
+
+    tools.wheels = {tools.FFMPEG: wheel("imageio_ffmpeg/binaries/ffmpeg-test"), tools.DENO: wheel("deno.data/scripts/deno")}
+    tools.asset = b"cloudflared program"
+
+    def pip_download(command, **kwargs):
+        (Path(command[command.index("-d") + 1]) / "tool.whl").write_bytes(tools.wheels[command[-1]])
+
+    def urlopen(url, timeout):
+        if url.startswith("https://pypi.org/"):
+            requirement = "==".join(url.split("/")[4:6])
+            digest = hashlib.sha256(tools.wheels[requirement]).hexdigest()
+            return io.BytesIO(json.dumps({"urls": [
+                {"packagetype": "bdist_wheel", "digests": {"sha256": digest}},
+                {"packagetype": "sdist", "digests": {"sha256": "0" * 64}}]}).encode())
+        return io.BytesIO(tools.asset)
+
+    monkeypatch.setattr(tools.subprocess, "run", pip_download)
+    monkeypatch.setattr(tools.urllib.request, "urlopen", urlopen)
+    monkeypatch.setattr(tools, "cloudflared_asset", lambda: "cloudflared-linux-amd64")
+    monkeypatch.setattr(tools, "OUT", tmp_path / "tools")
+    monkeypatch.setattr(tools, "PINS", tmp_path / "tools.sha256", raising=False)
+    return tools
+
+
+def test_bundled_tools_are_used_when_they_match_their_pinned_hashes(fetch):
+    fetch.pin()
+    assert "0" * 64 not in fetch.PINS.read_text()  # only wheels: pip is told to take nothing else
+    fetch.main()
+    assert {p.stem: p.read_bytes() for p in fetch.OUT.iterdir()} == {
+        "ffmpeg": b"program", "deno": b"program", "cloudflared": b"cloudflared program"}
+
+
+@pytest.mark.parametrize("tool", ["ffmpeg", "deno", "cloudflared"])
+def test_a_bundled_tool_that_changed_or_has_no_hash_stops_the_build(fetch, tool):
+    names = {"ffmpeg": fetch.FFMPEG, "deno": fetch.DENO, "cloudflared": f"cloudflared=={fetch.CLOUDFLARED}/cloudflared-linux-amd64"}
+    good = {names["ffmpeg"]: fetch.wheels[fetch.FFMPEG], names["deno"]: fetch.wheels[fetch.DENO], names["cloudflared"]: fetch.asset}
+    pins = {name: hashlib.sha256(data).hexdigest() for name, data in good.items()}
+    write = lambda pins: fetch.PINS.write_text("# made up\n" + "".join(f"{digest}  {name}\n" for name, digest in pins.items()))
+    write({**pins, names[tool]: "0" * 64})
+    with pytest.raises(SystemExit, match="doesn't match"):
+        fetch.main()
+    assert not [p for p in fetch.OUT.iterdir() if p.stem == tool]
+    write({name: digest for name, digest in pins.items() if name != names[tool]})
+    with pytest.raises(SystemExit, match="No SHA-256"):
+        fetch.main()
 
 
 def test_the_dashboard_page_points_at_the_server():

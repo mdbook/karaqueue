@@ -29,7 +29,7 @@ Everyone is in one list under People: admins, hosts and guest accounts, with a s
 
 Let your usual sign-in provider look after hosts and admins. Guests still join with their room code or QR code, and room links and TV screens work just as before. Nothing changes while the issuer is empty.
 
-Install the optional extra in the server's Python environment: `pip install 'karaqueue[oidc]'` (or `pip install '.[oidc]'` from a checkout). It adds PyJWT with its crypto backend, so token signatures are checked by a maintained library rather than our own crypto code. The regular install stays small. The stock container doesn't include optional extras; an image used for SSO needs this extra installed too.
+Install the optional extra in the server's Python environment: `pip install 'karaqueue[oidc]'` (or `pip install '.[oidc]'` from a checkout). It adds PyJWT with its crypto backend, so token signatures are checked by a maintained library rather than our own crypto code. The regular install stays small. The Docker image already has it.
 
 Register an OpenID Connect client with your provider. Choose authorization code with PKCE (S256), and register this exact redirect URI: `https://karaoke.example.com/auth/oidc/callback`. Use your server's public address instead. Set these in the environment, or under Sign-in in the admin Settings page:
 

@@ -167,6 +167,13 @@
             <span class="setting-label" id="rule-accts">Guest accounts</span>
             <div class="setting-body"><p class="setting-note accounts-fixed" id="accounts-note"></p></div>
           </div>
+          <div class="setting" role="group" aria-labelledby="rule-hosts">
+            <span class="setting-label" id="rule-hosts">Host links</span>
+            <div class="setting-body">
+              <div class="setting-line"><button class="ghost small" id="reset-host" type="button">Reset host links</button></div>
+              <p class="setting-note">Signs out every other host, and old co-host links stop working. You stay signed in here.</p>
+            </div>
+          </div>
           <div class="setting-line new-night-line kept">
             <button class="ghost" id="new-night" type="button">Start a new night now</button>
             <span class="muted small" id="new-night-note"></span>
@@ -280,11 +287,16 @@
   }
 
   // ---- The show and the singers ----
+  let resetting = false;  // our own Reset host links is on its way back with a new key
+  const hostKey = () => (keys.get(code) || {}).token;
   const refresh = act(async () => {
+    const used = hostKey();
     try {
       state = await api("GET", base + "/host");
     } catch (e) {
       if (deleted) return;  // our own Delete room is already heading home
+      if (e.status === 401 && resetting) return;  // it refreshes when it's done
+      if (e.status === 401 && used !== hostKey()) return refresh();  // sent with the key from before
       if (e.status === 401 || e.status === 403 || e.status === 404) { location.href = "/r/" + code; return; }
       throw e;
     }
@@ -500,6 +512,7 @@
 
   // ---- Recordings: every take in the room, newest first. ----
   const refreshRecordings = act(async () => {
+    if (resetting) return;  // the old key is gone and the new one isn't here yet
     if (!recordingsOn) { $("rec-section").hidden = true; return; }
     renderRecordings(await api("GET", base + "/recordings"));
   });
@@ -1243,6 +1256,17 @@
     if (!confirm("Start a new night? Everyone's queued songs and the rotation clear. Guests stay signed in, and recordings stay.")) return;
     await api("POST", base + "/new-night");
     flash("New night started", "ok");
+  });
+  $("reset-host").onclick = act(async () => {
+    if (!confirm("Reset host links? Every other host is signed out, and old co-host links stop working. Screens they opened have to ask to join again.")) return;
+    resetting = true;
+    try {
+      const res = await api("POST", base + "/host/reset");
+      keys.set(code, { ...keys.get(code), role: "host", token: res.host_token });
+    } finally { resetting = false; }
+    refresh();
+    watchMeters();
+    flash("Host links reset", "ok");
   });
   $("open-window").onclick = openScreenWindow;
   $("open-monitor").onclick = openOnOtherMonitor;

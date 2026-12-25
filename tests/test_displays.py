@@ -54,6 +54,31 @@ def test_two_screens_follow_one_clock_by_default_without_changing_sound():
     asyncio.run(check())
 
 
+def test_resetting_host_links_drops_what_the_old_key_let_in_and_keeps_paired_screens():
+    async def check():
+        hub, code, host = room()
+        tv = await admit(hub, code, None, "tv-screen")
+        await hub.let_in(code, hub.waiting_list(code)[0]["id"], True)
+        cohost = await admit(hub, code, host, "cohost-screen")
+        page = Socket()
+        hub.connect(code, page)
+        await hub.receive(code, page, {"type": "watch", "host": host, "on": True})
+        fresh = hub.store.reset_host(code, host)
+        cohost.messages.clear()
+        await hub.sign_out_hosts(code)
+        assert [d["id"] for d in hub.list(code)] == ["tv-screen"]
+        assert {"type": "hello-again"} in cohost.messages and {"type": "hello-again"} not in tv.messages
+        assert not hub.watchers[code] and {"type": "meters", "on": False} in tv.messages
+        # The old key asks to join like any stranger; the browser with the new key comes straight back.
+        hello = {"type": "hello", "display": {"id": "cohost-screen"}}
+        await hub.receive(code, cohost, {**hello, "host": host})
+        assert len(hub.waiting_list(code)) == 1 and len(hub.list(code)) == 1
+        await hub.receive(code, cohost, {**hello, "host": fresh})
+        assert hub.waiting_list(code) == [] and len(hub.list(code)) == 2
+
+    asyncio.run(check())
+
+
 @pytest.mark.parametrize("leave", ["disconnect", "forget", "queue"])
 def test_leader_fails_over_when_it_leaves_or_has_no_video(leave):
     async def check():

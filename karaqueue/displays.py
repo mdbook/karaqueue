@@ -204,8 +204,9 @@ class Hub:
             return
         is_host = self.store.is_host(code, message.get("host") if isinstance(message.get("host"), str) else None)
         key = message.get("key") if isinstance(message.get("key"), str) else None
-        if is_host or self.store.screen(code, display_id, key) is not None:
-            await self._admit(code, ws, display_id, info)
+        paired = self.store.screen(code, display_id, key) is not None
+        if is_host or paired:
+            await self._admit(code, ws, display_id, info, by_host=not paired)
             return
         # Not let in yet: wait, showing a code the host matches up before letting it in. A screen
         # saying hello again keeps its place and its code. A new one never pushes out a screen
@@ -229,7 +230,8 @@ class Hub:
         await ws.send_json({"type": "waiting", "code": old["code"]})
         await self.send(code, {"type": "waiting"})
 
-    async def _admit(self, code: str, ws: WebSocket, display_id: str, info: dict, key: Optional[str] = None) -> None:
+    async def _admit(self, code: str, ws: WebSocket, display_id: str, info: dict, key: Optional[str] = None,
+                     by_host: bool = False) -> None:
         room = self.displays.setdefault(code, {})
         leader = self.leader(code)
         if display_id not in room and len(room) >= MAX_DISPLAYS:
@@ -251,7 +253,8 @@ class Hub:
         upload = secrets.token_urlsafe(24)
         # A "panel" is the host page itself playing the sound, with no picture of its own.
         room[display_id] = {"ws": ws, "settings": saved, "status": {"state": "idle", "mic_state": "unsupported", "recording": False, "reason": ""},
-                            "audio": "unsupported", "picker": False, "outputs": [], "inputs": [], "upload": upload, "panel": info.get("panel") is True}
+                            "audio": "unsupported", "picker": False, "outputs": [], "inputs": [], "upload": upload, "panel": info.get("panel") is True,
+                            "by_host": by_host}  # in on the host's key alone, so a new host key ends it
         welcome = {"type": "welcome", "upload": upload, "settings": saved,
                    "sound": self.store.sound(code), "leader": self.leader(code),
                    "meters": bool(self.watchers.get(code))}
@@ -288,6 +291,22 @@ class Hub:
         if display:
             await _try_send(display["ws"], {"type": "removed"})
         await self.send(code, {"type": "displays"})
+        if leader != self.leader(code):
+            await self.send_sound(code)
+
+    async def sign_out_hosts(self, code: str) -> None:
+        """The host key changed: nothing let in with the old one stays. Mic levels stop until a host
+        page asks again, and screens opened from a host's browser say hello again. Screens let in by
+        their code have a key of their own, so they stay."""
+        code = code.upper()
+        for ws in list(self.watchers.get(code, ())):
+            await self._watch(code, ws, False)
+        leader, room = self.leader(code), self.displays.get(code, {})
+        gone = [room.pop(display_id) for display_id, d in list(room.items()) if d["by_host"]]
+        for display in gone:
+            await _try_send(display["ws"], {"type": "hello-again"})
+        if gone:
+            await self.send(code, {"type": "displays"})
         if leader != self.leader(code):
             await self.send_sound(code)
 

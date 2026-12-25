@@ -169,6 +169,25 @@ def test_host_link_is_host_only_and_carries_the_key():
     assert client.post(f"/api/rooms/{code}/host/link").status_code in (401, 403)
 
 
+def test_resetting_host_links_signs_out_every_other_host():
+    client = TestClient(create_app(Store()))
+    room = client.post("/api/rooms", json={"name": "Friday"}).json()
+    code, old = room["code"], room["host_token"]
+    singer = client.post(f"/api/rooms/{code}/singers", json={"name": "Sam"}).json()["token"]
+    assert client.post(f"/api/rooms/{code}/host/reset", headers=bearer(singer)).status_code == 403
+    assert client.post(f"/api/rooms/{code}/host/reset").status_code == 401
+    res = client.post(f"/api/rooms/{code}/host/reset", headers=bearer(old))
+    assert res.status_code == 200
+    new = res.json()["host_token"]
+    assert new != old
+    assert client.get(f"/api/rooms/{code}/host", headers=bearer(old)).status_code == 401
+    assert client.get(f"/api/rooms/{code}/host", headers=bearer(new)).status_code == 200
+    assert client.get(f"/api/rooms/{code}/me", headers=bearer(singer)).status_code == 200  # guests stay
+    link = client.post(f"/api/rooms/{code}/host/link", headers=bearer(new)).json()["link"]
+    assert link.endswith("#key=" + new)
+    assert 'id="reset-host"' in client.get(f"/r/{code}/host").text
+
+
 def test_a_room_with_its_own_accounts_and_new_nights():
     db = Store()
     client = TestClient(create_app(db))

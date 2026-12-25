@@ -192,6 +192,14 @@ def quiet_unlink(path: Path) -> None:
         log.warning("Couldn't delete %s: %s", path, exc)
 
 
+def writable(folder: Path) -> bool:
+    """Whether the server can put files in a folder, or make it if it isn't there yet. A read-only
+    mount (compose.yaml mounts the songs that way) says no, even to root."""
+    while not folder.exists() and folder != folder.parent:
+        folder = folder.parent
+    return folder.is_dir() and os.access(folder, os.W_OK | os.X_OK)
+
+
 def make_seekable(path: Path) -> None:
     """Browsers record webm without a length or seek index, so players can't skip around in it.
     Copying it through ffmpeg (no re-encoding) writes both. Without ffmpeg, or if it fails,
@@ -325,6 +333,10 @@ def create_app(store: Optional[Store] = None) -> FastAPI:
         return cached("saver", (cfg.get("ytdlp"), cfg.get("ytdlp_format"), FREE_DISK_FLOOR,
                                 cfg.get("save_max_mb") * 1024 ** 2), Saver)
 
+    def can_save() -> bool:
+        """Whether to offer Save songs. Apart from saver(), since search works with a read-only library too."""
+        return saver() is not None and writable(save_folder())
+
     def downloads() -> Optional[Downloads]:
         return cached("downloads", (cfg.get("downloads_dir"), cfg.get("ytdlp"), cfg.get("ytdlp_format"),
                                     int(cfg.get("downloads_max_gb") * 1024 ** 3),
@@ -445,7 +457,7 @@ def create_app(store: Optional[Store] = None) -> FastAPI:
     def config():
         return {"youtube_search": bool(cfg.get("youtube_api_key") or downloads() or saver()), "library": library() is not None,
                 "recordings": recordings_dir() is not None, "downloads": downloads() is not None,
-                "saving": saver() is not None and cfg.get("who_saves") == "hosts",
+                "saving": cfg.get("who_saves") == "hosts" and can_save(),
                 "accounts_only": cfg.get("new_rooms") == "accounts", "room_days": cfg.get("room_days"), **oidc.public()}
 
     # Every search runs yt-dlp or spends API quota, and party guests search the same songs, so
@@ -701,6 +713,13 @@ def create_app(store: Optional[Store] = None) -> FastAPI:
         store.require_host(code, tok)
         link = f"{guest_home(request)}/r/{code.upper()}/host#key={tok}"
         return {"link": link, "qr_svg": segno.make(link).svg_inline(border=2, omitsize=True)}
+
+    @app.post("/api/rooms/{code}/host/reset")
+    async def reset_host(code: str, tok: Optional[str] = Depends(token)):
+        """A new host key for this device; every other host, and every host link, is signed out."""
+        fresh = store.reset_host(code, tok)
+        await hub.sign_out_hosts(code)
+        return await changed(code, {"host_token": fresh})
 
     @app.post("/api/rooms/{code}/claim")
     def claim(code: str, body: ClaimIn):
@@ -1222,7 +1241,7 @@ def create_app(store: Optional[Store] = None) -> FastAPI:
             disk = disks.setdefault(device, {"paths": [], "free": usage.free, "total": usage.total})
             disk["paths"].append(place["label"])
         return {"places": places, "disks": list(disks.values()), "library": lib is not None, "downloads": dl is not None,
-                "saving": saver() is not None, "lookup": cfg.get("song_lookup") != "off", "save_folder": str(save_folder()) if save_folder() else None,
+                "saving": can_save(), "lookup": cfg.get("song_lookup") != "off", "save_folder": str(save_folder()) if save_folder() else None,
                 "search": bool(cfg.get("youtube_api_key") or dl or saver())}
 
     @app.get("/api/admin/library", dependencies=[Depends(admin)])
@@ -1382,6 +1401,8 @@ def create_app(store: Optional[Store] = None) -> FastAPI:
         if not readable(body.title):  # before it can use up one of the room's saves
             raise Error("Give the song a title")
         folder = save_folder()
+        if not writable(folder):  # a page from before the folder went read-only can still ask
+            raise Error("The folder for saved songs is read-only. An admin can pick another one in Settings.", 409)
         try:
             folder.mkdir(parents=True, exist_ok=True)
         except OSError:

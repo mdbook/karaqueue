@@ -498,6 +498,30 @@ def test_an_owner_key_stops_when_its_sign_in_runs_out_or_the_account_is_turned_o
     assert not store.is_host(code, key)
 
 
+def test_resetting_host_links_ends_every_other_key_and_an_owner_key_stays_tied_to_its_sign_in():
+    store = Store()
+    sam = store.add_user("Sam", "host", "x")
+    room = store.create_room("Friday", owner_id=sam)
+    other = store.create_room("Saturday")
+    code, first = room["code"], room["host_token"]
+    laptop, phone = store.start_staff_session(sam), store.start_staff_session(sam)
+    on_laptop, on_phone = store.owner_host_key(code, sam, laptop), store.owner_host_key(code, sam, phone)
+    # From the device that started the room: its new key isn't tied to any sign-in, like the old one.
+    second = store.reset_host(code.lower(), first)
+    assert [store.is_host(code, k) for k in (first, on_laptop, on_phone, second)] == [False, False, False, True]
+    assert store.is_host(other["code"], other["host_token"])  # other rooms are left alone
+    with pytest.raises(Error) as no:
+        store.reset_host(code, first)
+    assert no.value.status == 401
+    # From a device hosting through the account: the new key still goes when that sign-in does.
+    on_phone = store.owner_host_key(code, sam, phone)
+    third = store.reset_host(code, on_phone)
+    assert [store.is_host(code, k) for k in (second, on_phone, third)] == [False, False, True]
+    store.end_staff_sessions(token=phone)
+    assert not store.is_host(code, third)
+    assert store.is_host(code, store.owner_host_key(code, sam, laptop))  # the owner gets back in
+
+
 def test_an_owner_key_stops_when_the_sign_in_provider_takes_host_access_away():
     store = Store()
     sam = store.oidc_user("https://login.example.com", "sam", "Sam", "host", "unused")

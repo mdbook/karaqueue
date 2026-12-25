@@ -458,6 +458,27 @@ class Store:
                             (room["id"], room["id"], DEVICES))
         return token
 
+    def reset_host(self, code: str, token: Optional[str]) -> str:
+        """A new host key for whoever asks, and every other host key of the room stops working.
+        A key that came from an account's sign-in is replaced by one tied to that same sign-in, so
+        signing out, or an admin turning the account off, still ends it."""
+        fresh = secrets.token_urlsafe(32)
+        with self.lock, self.db:
+            self.require_host(code, token)
+            room = self._room(code)
+            mine = None
+            if not secrets.compare_digest(_hash(token or ""), room["host_hash"]):
+                mine = self._one("SELECT session_hash FROM host_tokens WHERE room_id = ? AND token_hash = ?",
+                                 room["id"], _hash(token or ""))
+            self.db.execute("DELETE FROM host_tokens WHERE room_id = ?", (room["id"],))
+            # With an account's key, the room's first key becomes one nobody has.
+            self.db.execute("UPDATE rooms SET host_hash = ? WHERE id = ?",
+                            (_hash(secrets.token_urlsafe(32) if mine else fresh), room["id"]))
+            if mine:
+                self.db.execute("INSERT INTO host_tokens (token_hash, room_id, created_at, session_hash) VALUES (?, ?, ?, ?)",
+                                (_hash(fresh), room["id"], time.time(), mine["session_hash"]))
+        return fresh
+
     def touch(self, code: str) -> None:
         with self.lock, self.db:
             self.db.execute("UPDATE rooms SET touched_at = ? WHERE code = ?", (time.time(), (code or "").upper()))

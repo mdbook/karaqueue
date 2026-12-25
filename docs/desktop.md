@@ -18,7 +18,7 @@ The app isn't signed by Apple or Microsoft yet, so the first time, your computer
 
 - **Windows:** run the installer. If SmartScreen says "Windows protected your PC", click **More info**, then **Run anyway**. When KaraQueue first starts, Windows asks whether to let it through the firewall: allow it on **private networks**, or phones on your Wi-Fi can't reach it.
 - **Mac:** open the `.dmg` and drag KaraQueue into Applications. The first time, right-click (or Control-click) KaraQueue in Applications and choose **Open**, then **Open** again. If your Mac only offers to move it to the bin, open Terminal and run `xattr -dr com.apple.quarantine /Applications/KaraQueue.app`, then open it normally.
-- **Linux:** extract it with `tar -xzf KaraQueue-linux-x64.tar.gz` and run `KaraQueue/KaraQueue`. It needs a desktop with X11 or Wayland; on Ubuntu or Debian, if no window appears, run `sudo apt install libxcb-cursor0`. Without a window it opens in your browser instead and keeps running.
+- **Linux:** extract it with `tar -xzf KaraQueue-linux-x64.tar.gz` and run `KaraQueue/KaraQueue`. It needs a desktop with X11 or Wayland; on Ubuntu or Debian, if no window appears, run `sudo apt install libxcb-cursor0`. Without a window it opens in your browser instead and keeps running. The window runs in Chromium's sandbox where the system allows it; where it doesn't (Ubuntu 24.04, or running as root), the window opens without it and the log says so.
 
 ## The first five minutes
 
@@ -74,5 +74,7 @@ python desktop-build/fetch_tools.py     # downloads ffmpeg, deno and cloudflared
 pyinstaller desktop-build/karaqueue.spec
 python desktop-build/smoke.py dist/KaraQueue/KaraQueue   # starts it and checks it works
 ```
+
+`fetch_tools.py` checks each download against the SHA-256 in `desktop-build/tools.sha256`, and stops if one is missing or doesn't match. After changing a version in it, run `python desktop-build/fetch_tools.py --pin` to write the new hashes, then review and commit that file.
 
 The app lands in `dist/` (`dist/KaraQueue.app` on a Mac). To run the desktop app from a source checkout instead, `pip install -e '.[desktop]'` and run `karaqueue-desktop`; it uses whatever ffmpeg, yt-dlp and cloudflared are on your `PATH`.

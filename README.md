@@ -127,12 +127,9 @@ installs them with `pip --require-hashes`. Every other build uses the committed
 isolation, using the setuptools version from the lock. The lock doesn't cover the
 Python base image or Debian's ffmpeg packages.
 
-**Bootstrap needed:** this checkout has no package-index access, so the first lock is
-a marker that fails closed instead of made-up hashes. Run a scheduled pipeline, review
-the `requirements.lock` it saves as an artifact, and commit it before merging this
-change. Until then, non-scheduled and local container builds fail the lock check on
-purpose. Later lock refreshes work the same way: review, then commit. CI never pushes
-to git and needs no credential that can write to the repo.
+To refresh the committed lock, run a scheduled pipeline, review the `requirements.lock`
+it saves as an artifact, and commit it. A lock with a missing or malformed hash fails
+the build. CI never pushes to git and needs no credential that can write to the repo.
 
 Every CI image build imports the installed tools, prints their versions, and fetches
 metadata (no media) for yt-dlp's small public test video, with a 60-second timeout. If

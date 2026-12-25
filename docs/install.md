@@ -133,4 +133,4 @@ One thing that might surprise you coming from version 1: new rooms need a host a
 
 ## Updating
 
-With Compose: `git pull && docker compose up -d --build`. YouTube breaks old yt-dlp versions every so often, so if downloads stop working, rebuild the image (or `pip install -U yt-dlp`) to get a fresh one. Database changes happen by themselves when the new version starts.
+With Compose: `git pull && docker compose up -d --build`. YouTube breaks old yt-dlp versions every so often, so if downloads stop working, update. The image's yt-dlp is pinned in `requirements.lock`, so rebuilding without the `git pull` gets you the same one. With Python, `pip install -U yt-dlp`. Database changes happen by themselves when the new version starts.
