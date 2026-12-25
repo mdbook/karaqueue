@@ -168,7 +168,12 @@ class Error(Exception):
 
 
 class NoRoom(Error):
-    """No room has that code. Counted per address, so nobody can guess codes until one works."""
+    """No room has that code. Counted per address, so nobody can guess codes until one works.
+    `tried` is the code, wherever in the request it came from."""
+
+    def __init__(self, tried: str):
+        super().__init__("Room not found", 404)
+        self.tried = tried
 
 
 def _hash(token: str) -> str:
@@ -320,7 +325,7 @@ class Store:
     def _room(self, code: str) -> sqlite3.Row:
         room = self._one("SELECT * FROM rooms WHERE code = ?", (code or "").upper())
         if room is None:
-            raise NoRoom("Room not found", 404)
+            raise NoRoom((code or "").upper())
         return room
 
     def _singer(self, room: sqlite3.Row, singer_id: int) -> sqlite3.Row:

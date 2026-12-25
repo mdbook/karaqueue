@@ -42,7 +42,9 @@ from .store import CLAIM_SECONDS, Error, NoRoom, Store
 log = logging.getLogger("karaqueue")
 STATIC = Path(__file__).parent / "static"
 AUDIO_TYPES = {"audio/webm": ".webm", "audio/ogg": ".ogg", "audio/mp4": ".m4a"}
-FREE_DISK_FLOOR = 1024 ** 3  # ponytail: recordings never take the disk's last gigabyte; make it a setting if anyone asks
+TOO_MANY_CODES = "Too many wrong room codes from here. Try again in a few minutes."
+PROOF_SECONDS = 5  # past the wrong code limit, how long a socket gets to show it belongs in the room
+FREE_DISK_FLOOR = 1024 ** 3 # ponytail: recordings never take the disk's last gigabyte; make it a setting if anyone asks
 
 
 class RoomIn(BaseModel):
@@ -362,7 +364,7 @@ def create_app(store: Optional[Store] = None) -> FastAPI:
     @app.exception_handler(Error)
     async def store_error(request: Request, exc: Error):
         if isinstance(exc, NoRoom):
-            request.state.no_room = True  # counted by rate_limits below
+            request.state.wrong_code = exc.tried  # counted by rate_limits below
         return JSONResponse({"detail": str(exc)}, status_code=exc.status)
 
     # Per-address limits. Behind a reverse proxy, KARAQUEUE_TRUSTED_PROXIES has to name it, or
@@ -374,15 +376,19 @@ def create_app(store: Optional[Store] = None) -> FastAPI:
     def address(conn) -> str:
         return client_address(conn.client.host if conn.client else "")
 
-    async def signed_in(code: str, request: Request) -> bool:
-        scheme, _, value = request.headers.get("authorization", "").partition(" ")
-        if scheme.lower() != "bearer" or not value:
-            return False
+    def signed_in(code: str, tok: Optional[str]) -> bool:
         try:
-            await asyncio.to_thread(store.auth, code, value)
+            store.auth(code, tok)
             return True
-        except Error:
+        except (Error, UnicodeError):  # a token that isn't even text is just a wrong one
             return False
+
+    def account_room(room: Optional[str], request: Request, tok: Optional[str]) -> Optional[int]:
+        """Where a guest account lives. The room code is in the body here, out of rate_limits'
+        sight, so the wrong code limit is checked in this one place instead."""
+        if room and limiter.full("miss", address(request), cfg.get("rate_limit")) and not signed_in(room, tok):
+            raise Error(TOO_MANY_CODES, 429)
+        return store.account_room(room)
 
     logins = Logins()
     # Guests sign in on a party's shared wifi, so their wrong passwords have their own, roomier
@@ -400,8 +406,9 @@ def create_app(store: Optional[Store] = None) -> FastAPI:
         in_room = parts[:2] == ["api", "rooms"] and len(parts) > 2
         # Past the cap, only people already signed in to the room get through, so a party sharing
         # one address isn't locked out by a few guests' typos (each wrong code counts once).
-        if in_room and limiter.full("miss", who, scale) and not await signed_in(parts[2], request):
-            return too_many("Too many wrong room codes from here. Try again in a few minutes.")
+        if in_room and limiter.full("miss", who, scale) and not await asyncio.to_thread(
+                signed_in, parts[2], token(request.headers.get("authorization", ""))):
+            return too_many(TOO_MANY_CODES)
         bucket = ("create" if method == "POST" and parts == ["api", "rooms"] else
                   "join" if method == "POST" and in_room and parts[3:] == ["singers"] else
                   "account" if method == "POST" and parts == ["api", "guests"] else
@@ -411,8 +418,9 @@ def create_app(store: Optional[Store] = None) -> FastAPI:
         if bucket and not limiter.take(bucket, who, scale):
             return too_many("That's a lot of requests from here. Try again in a few minutes.")
         response = await call_next(request)
-        if getattr(request.state, "no_room", False):
-            limiter.add("miss", who, item=parts[2].upper())
+        wrong_code = getattr(request.state, "wrong_code", None)
+        if wrong_code is not None:
+            limiter.add("miss", who, item=wrong_code)
         return response
 
     def token(authorization: str = Header("")) -> Optional[str]:
@@ -700,17 +708,18 @@ def create_app(store: Optional[Store] = None) -> FastAPI:
     # ponytail: name and password only, no email, so a forgotten password means an admin resets it.
 
     @app.post("/api/guests")
-    def guest_sign_up(body: GuestIn, request: Request):
-        guest_id = store.add_guest(body.name, hash_password(body.password), room_id=store.account_room(body.room))
+    def guest_sign_up(body: GuestIn, request: Request, tok: Optional[str] = Depends(token)):
+        room_id = account_room(body.room, request, tok)
+        guest_id = store.add_guest(body.name, hash_password(body.password), room_id=room_id)
         tok = store.start_guest_session(guest_id, device(request.headers.get("user-agent", "")))
         return {"token": tok, **store.guest_session_info(guest_id)}
 
     @app.post("/api/guests/login")
-    def guest_sign_in(body: GuestIn, request: Request):
+    def guest_sign_in(body: GuestIn, request: Request, tok: Optional[str] = Depends(token)):
         here, name = address(request), " ".join(body.name.split()).lower()
         keys = [("address", here), ("name", name), ("pair", (here, name))]
         guest_logins.check(keys, scale=cfg.get("rate_limit"))
-        guest = store.guest(name=body.name, room_id=store.account_room(body.room))
+        guest = store.guest(name=body.name, room_id=account_room(body.room, request, tok))
         if guest is None:
             _scrypt(body.password, bytes(16))  # as slow as a real check, so timing can't tell which names exist
         if guest is None or not password_matches(body.password, guest["password"]):
@@ -1415,55 +1424,93 @@ def create_app(store: Optional[Store] = None) -> FastAPI:
     def admin_saves():
         return saver().list() if saver() else []
 
+    async def read(ws: WebSocket) -> Optional[dict]:
+        """The next message, or None when it's too long or isn't a JSON object."""
+        text = await ws.receive_text()
+        if len(text) > 10000:
+            return None
+        try:
+            message = json.loads(text)
+        except ValueError:
+            return None
+        return message if isinstance(message, dict) else None
+
+    def belongs(code: str, message: dict) -> bool:
+        """Whether a socket's message shows it's signed in to the room, or is a screen the host let in."""
+        if any(isinstance(tok, str) and signed_in(code, tok) for tok in (message.get("token"), message.get("host"))):
+            return True
+        display, key = message.get("display"), message.get("key")
+        if not isinstance(display, dict) or not isinstance(key, str):
+            return False
+        try:
+            return store.screen(code, str(display.get("id", "")), key) is not None
+        except (Error, UnicodeError):
+            return False
+
+    async def proof(ws: WebSocket, code: str) -> Optional[dict]:
+        """The first message showing the socket belongs in the room, or None. A room that doesn't
+        exist takes the same path and the same time, so the answer never says which codes are real."""
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + PROOF_SECONDS
+        for _ in range(5):  # the page's sign-in, then a screen's hello; a few to spare
+            try:
+                message = await asyncio.wait_for(read(ws), deadline - loop.time())
+            except asyncio.TimeoutError:
+                return None
+            if message and await asyncio.to_thread(belongs, code, message):
+                return message
+        return None
+
     @app.websocket("/ws/{code}")
     async def socket(ws: WebSocket, code: str):
         # The server pushes "something changed" and clients refetch what they're allowed to see.
-        # A client can say back only three things: a screen describing itself, the host asking for mic levels,
-        # or a singer's phone asking to follow the song's clock for its lyrics view.
+        # A client can say back only four things: who it's signed in as (read only past the wrong code
+        # limit), a screen describing itself, the host asking for mic levels, or a singer's phone
+        # asking to follow the song's clock for its lyrics view.
         # Accepting before closing lets the page see why (closing first reaches it as 1006).
         scale, who = cfg.get("rate_limit"), address(ws)
         await ws.accept()
         if scale > 0 and sockets_from.get(who, 0) >= max(1, round(SOCKETS * scale)):
             await ws.close(code=4429)
             return
-        try:
-            store.state(code)
-        except NoRoom:
-            # Only wrong codes count against the guess limit, so a prankster guessing codes on
-            # the venue's wifi can't lock the real room's phones and screens out with them.
-            full = limiter.full("miss", who, scale)
-            if not full:
-                limiter.add("miss", who, item=code.upper())
-            await ws.close(code=4429 if full else 4404)
-            return
-        if not hub.connect(code, ws):
-            await ws.close(code=1013)  # "try again later": the room has too many open connections
-            return
         sockets_from[who] = sockets_from.get(who, 0) + 1
-        app.state.open_sockets += 1
         try:
-            while True:
-                text = await ws.receive_text()
-                if len(text) > 10000:
-                    continue
-                try:
-                    message = json.loads(text)
-                except ValueError:
-                    continue
-                if isinstance(message, dict):
-                    await hub.receive(code, ws, message, who, lambda: limiter.take("pair", who, scale),
-                                      cfg.get("screens_per_address"))
+            message = None
+            # Past the limit, right and wrong codes get the same answer, or guessing could carry on
+            # here. The room's own phones and screens say who they are and keep their sockets.
+            if limiter.full("miss", who, scale):
+                message = await proof(ws, code)
+                if message is None:
+                    await ws.close(code=4429)
+                    return
+            try:
+                store.state(code)
+            except NoRoom as e:
+                limiter.add("miss", who, item=e.tried)
+                await ws.close(code=4404)
+                return
+            if not hub.connect(code, ws):
+                await ws.close(code=1013)  # "try again later": the room has too many open connections
+                return
+            app.state.open_sockets += 1
+            try:
+                while True:
+                    if message:
+                        await hub.receive(code, ws, message, who, lambda: limiter.take("pair", who, scale),
+                                          cfg.get("screens_per_address"))
+                    message = await read(ws)
+            finally:
+                # Run the goodbye broadcast as its own task: a client dropping mid-broadcast cancels this
+                # handler, and must not leave the room half told. The count falls only once it is done.
+                leaving = asyncio.ensure_future(hub.disconnect(code, ws))
+                leaving.add_done_callback(lambda _t: setattr(app.state, "open_sockets", app.state.open_sockets - 1))
+                await asyncio.shield(leaving)
         except WebSocketDisconnect:
             pass
         finally:
             sockets_from[who] -= 1
             if not sockets_from[who]:
                 del sockets_from[who]
-            # Run the goodbye broadcast as its own task: a client dropping mid-broadcast cancels this
-            # handler, and must not leave the room half told. The count falls only once it is done.
-            leaving = asyncio.ensure_future(hub.disconnect(code, ws))
-            leaving.add_done_callback(lambda _t: setattr(app.state, "open_sockets", app.state.open_sockets - 1))
-            await asyncio.shield(leaving)
 
     @app.get("/")
     def home():

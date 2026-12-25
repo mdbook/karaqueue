@@ -66,7 +66,16 @@ function live(refresh, opts = {}) {
   const connect = () => {
     clearTimeout(retry);
     const ws = sock = new WebSocket((location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/ws/" + code);
-    ws.onopen = () => { status(true); opened = Date.now(); if (opts.onopen) opts.onopen(ws); refresh(); };
+    ws.onopen = () => {
+      status(true);
+      opened = Date.now();
+      // Someone else on this Wi-Fi may have used up the wrong room codes. Then the server keeps
+      // only sockets that say who they are.
+      const saved = keys.get(keySlot);
+      if (saved && saved.token) ws.send(JSON.stringify({ type: "auth", token: saved.token }));
+      if (opts.onopen) opts.onopen(ws);
+      refresh();
+    };
     ws.onmessage = (e) => {
       let msg = {};
       try { msg = JSON.parse(e.data); } catch (_) { return; }
