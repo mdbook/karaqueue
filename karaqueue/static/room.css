@@ -121,7 +121,7 @@ body[data-guest-view="queue"] #request-card, body[data-guest-view="queue"] #mine
 body[data-guest-view="songs"] #request-card, body[data-guest-view="songs"] #now-card, body[data-guest-view="songs"] #order-card,
 body[data-guest-view="request"] #mine-card, body[data-guest-view="request"] #takes-card, body[data-guest-view="request"] #now-card, body[data-guest-view="request"] #order-card { display: none; }
 @media (max-width: 500px) { .guest-brand { padding: .75rem; }main.room { padding-inline: .75rem; gap: 1rem; }.guest-brand .wordmark { font-size: 1.125rem; }.theme-picker svg { display: none; }.top h1 { font-size: 1.35rem; }.guest-nav button { font-size: .8125rem; }.turn { padding: 1rem; }#join-card { padding: 1.25rem 1rem; }#request-card { padding: 1rem; }.songs { padding-inline: .65rem; }.songs button.icon { width: 2.5rem; height: 2.75rem; }.songs .n { width: 1rem; }.songs li { gap: .15rem; } }
-details.account { margin-top: 1.25rem; border-top: 1px solid var(--rule); padding-top: 1rem; }details.account summary { cursor: pointer; font-weight: 600; }details.account form { margin-top: .75rem; }
+details.account { margin-top: 1.25rem; border-top: 1px solid var(--rule); padding-top: .4rem; }details.account summary { cursor: pointer; font-weight: 600; padding-block: .625rem; }details.account form { margin-top: .25rem; }
 #account-join > button { width: 100%; }#move { text-align: center; }#move-box p { margin-top: .75rem; }#tie-box { text-align: left; }
 
 /* ---- Lyrics on your phone: the screen's picture, muted and in step, while it's your turn. ---- */
