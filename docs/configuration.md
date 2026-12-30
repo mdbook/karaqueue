@@ -24,6 +24,7 @@ Apart from the ones marked "set at startup only", you can also change any of the
 | `KARAQUEUE_OIDC_ONLY` | `off` | `on` disables host/admin password and invite sign-in while an issuer is configured. Guest sign-in is unchanged. |
 | `KARAQUEUE_SINGERS_PER_ROOM` | `100` | How many guests can join one room. The host can still add more by hand. |
 | `KARAQUEUE_SCREENS_PER_ADDRESS` | `4` | How many screens on one internet connection can wait for the host to let them in at once. |
+| `KARAQUEUE_PHONE_MICS` | `on` | Whether hosts can let singers use their phones as microphones. Each room starts with it off. `off` turns it off for every room, and wins over them. |
 | `KARAQUEUE_SONGS_PER_SINGER` | `10` | How many songs a guest can have queued at once. The host isn't limited. |
 | `KARAQUEUE_NAME_LIMIT` | `32` | Longest allowed singer name. |
 | `KARAQUEUE_CODE_LENGTH` | `6` | Length of room codes, 5 to 12. Longer codes are harder to guess. |

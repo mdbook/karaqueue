@@ -545,43 +545,43 @@ def preview_server(fill_library=None, admin_password="design-test-only", **setti
         )
         base_url = f"http://127.0.0.1:{port}"
         with open(Path(scratch) / "server.log", "w+") as log:
-            server = subprocess.Popen(
-                [
-                    sys.executable,
-                    "-m",
-                    "uvicorn",
-                    "karaqueue.app:create_app",
-                    "--factory",
-                    "--host",
-                    "127.0.0.1",
-                    "--port",
-                    str(port),
-                ],
-                cwd=root,
-                env=env,
-                stdout=log,
-                stderr=log,
-            )
-            try:
+            def start():
+                server = subprocess.Popen(
+                    [sys.executable, "-m", "uvicorn", "karaqueue.app:create_app", "--factory",
+                     "--host", "127.0.0.1", "--port", str(port)],
+                    cwd=root, env=env, stdout=log, stderr=log)
                 for _ in range(100):
                     if server.poll() is not None:
                         log.seek(0)
                         raise RuntimeError(log.read())
                     try:
                         with urlopen(base_url + "/api/config", timeout=0.5):
-                            break
+                            return server
                     except OSError:
                         time.sleep(0.1)
-                else:
-                    raise RuntimeError("Preview server did not start")
-                yield base_url
-            finally:
+                stop(server)
+                raise RuntimeError("Preview server did not start")
+
+            def stop(server):
                 server.terminate()
                 try:
                     server.wait(timeout=5)
                 except subprocess.TimeoutExpired:
                     server.kill()
                     server.wait()
+
+            running = [start()]
+
+            def restart():
+                stop(running.pop())
+                running.append(start())
+
+            preview_server.restart = restart  # same database and port, like an upgrade mid-party
+            try:
+                yield base_url
+            finally:
+                for server in running:
+                    stop(server)
 
 
 if __name__ == "__main__":

@@ -52,6 +52,7 @@
 <script src="/static/kq.js"></script>
 <script src="/static/kq-cdg.js"></script>
 <script src="/static/kq-voice.js"></script>
+<script src="/static/kq-phone.js"></script>
 <script>
   const LAYOUTS = ["split", "video", "queue", "splash", "confidence"];
   const VIDEO_LAYOUTS = ["split", "video", "confidence"];
@@ -106,6 +107,8 @@
     key: Number.isFinite(saved.key) ? saved.key : 0,
     voice: saved.voice === "chipmunk" ? "chipmunk" : "normal",
     mics: Array.isArray(saved.mics) ? saved.mics.slice(0, 4) : [],
+    phone_volume: Number.isFinite(saved.phone_volume) ? saved.phone_volume : 60,
+    phone_pan: Number.isFinite(saved.phone_pan) ? saved.phone_pan : 0,
     record: !!saved.record,
   };
   const persist = () => { if (!monitor) localStorage.setItem(settingsKey, JSON.stringify(display)); };
@@ -170,7 +173,8 @@
     if (s.record != null) display.record = !!s.record;
     if (s.voice === "normal" || s.voice === "chipmunk") display.voice = s.voice;
     if (Array.isArray(s.mics)) display.mics = s.mics.slice(0, 4);
-    for (const k of ["mic_volume", "reverb", "echo"]) {
+    if (Number.isFinite(s.phone_pan)) display.phone_pan = Math.max(-100, Math.min(100, Math.round(s.phone_pan)));
+    for (const k of ["mic_volume", "reverb", "echo", "phone_volume"]) {
       if (Number.isFinite(s[k])) display[k] = Math.max(0, Math.min(100, Math.round(s[k])));
     }
     if (Number.isFinite(s.key)) display.key = Math.max(-12, Math.min(12, Math.round(s.key)));
@@ -283,7 +287,7 @@
   // Each mic the host set up is one strip: a device, one of its channels (or all), a level and a
   // balance. With none set up, the default microphone plays in the middle. Several strips can share
   // a device (an interface with a mic in each input), and each device is opened once.
-  const stripsWanted = () => display.mics.length ? display.mics : [{ id: "", ch: 0, volume: 100, pan: 0 }];
+  const stripsWanted = () => !mic.wired ? [] : display.mics.length ? display.mics : [{ id: "", ch: 0, volume: 100, pan: 0 }];
   const micKey = (list) => JSON.stringify(list.map((m) => [m.id, m.ch]));
 
   async function openMic(m, id) {
@@ -309,7 +313,7 @@
   // being dragged can't open a device twice. Only a change of device or channel rebuilds anything.
   function syncMics() {
     const m = mic;
-    m.queue = m.queue.then(async () => {
+    m.queue = m.queue.catch(() => {}).then(async () => {
       if (mic !== m) return;
       const list = stripsWanted();
       if (m.key !== micKey(list)) {
@@ -346,20 +350,36 @@
   // While the host page is showing its mic meters, say how loud each mic is, ten times a second.
   let meters = false;
   setInterval(() => {
-    if (meters && mic && micState === "on") send({ type: "levels", levels: mic.strips.map((s) => s.level ? s.level() : null) });
+    if (!meters || !mic || !(micState === "on" || mic.phone)) return;
+    send({ type: "levels", levels: mic.strips.map((s) => s.level ? s.level() : null), phone: mic.phone ? mic.phone.level() : null });
   }, 100);
 
+  // The mixer every mic plugs into, wired or phone. With a phone on, it asks for the smallest sound
+  // buffer this computer can do: every millisecond counts there.
+  function openMixer(rate) {
+    const ctx = new AudioContext({ latencyHint: phone.on ? 0 : "interactive", ...(rate ? { sampleRate: rate } : {}) });
+    const m = mic = { ctx, rate, fast: phone.on, wired: false, chain: KQVoice.build(ctx), tail: null, phone: null,
+      streams: new Map(), strips: [], key: "", failed: new Set(), queue: Promise.resolve() };
+    m.tail = m.chain.mix;
+    m.tail.connect(ctx.destination);
+    if (display.sink) routeCtx(m);
+    ctx.onstatechange = () => { if (mic === m) tellPhone(); };
+    plugPhone();
+  }
+
   async function startMic(rate) {
-    const ctx = new AudioContext(rate ? { latencyHint: "interactive", sampleRate: rate } : { latencyHint: "interactive" });
-    mic = { ctx, chain: KQVoice.build(ctx), tail: null, streams: new Map(), strips: [], key: "", failed: new Set(), queue: Promise.resolve() };
-    mic.tail = mic.chain.mix;
-    mic.tail.connect(ctx.destination);
-    if (display.sink) routeCtx(mic);
+    if (!mic) openMixer(rate);
+    const m = mic;
+    m.wired = true;
     try {
       await syncMics();
     } catch (e) {
-      stopMic();
-      if (e.name === "NotSupportedError" && e.rate && e.rate !== ctx.sampleRate) return startMic(e.rate);
+      m.wired = false;
+      m.key = "";
+      if (mic !== m) throw e;
+      const again = e.name === "NotSupportedError" && e.rate && e.rate !== m.ctx.sampleRate;
+      if (again || !phone.on) stopMic();
+      if (again) return startMic(e.rate);
       throw e;
     }
   }
@@ -368,16 +388,20 @@
     if (!mic) return;
     stopRecording(display.record);
     for (const open of mic.streams.values()) open.stream.getTracks().forEach((t) => t.stop());
-    if (mic.out) mic.out.srcObject = null;
-    mic.ctx.close();
+    closeMixer(mic);
     mic = null;
+  }
+  function closeMixer(m) {
+    if (m.out) m.out.srcObject = null;
+    m.ctx.onstatechange = null;
+    m.ctx.close();
   }
 
   async function applyMic() {
-    if (!canMic) return;
+    if (!window.AudioContext) return;
     // The mic belongs with the sound: a screen that's following another one keeps it off.
-    const want = () => display.mic && !following();
-    if (want() && !mic) {
+    const want = () => canMic && display.mic && !following();
+    if (want() && !(mic && mic.wired && !micStarting)) {
       // "waiting" until the browser opens it: it may be asking, or holding the mic until
       // someone clicks into this tab or window (some browsers do). The host sees which.
       if (!micStarting) { micState = "waiting"; report(); }
@@ -389,21 +413,85 @@
       }).finally(() => { micStarting = null; report(); });
       await micStarting;
       if (!want()) return applyMic(); // turned off again while the browser was asking
-    } else if (!want() && mic) {
-      stopMic();
-      micState = "off";
-      report();
-    } else if (!want() && micState === "blocked") {
+    } else if (!want() && (micState === "on" || micState === "blocked")) {
+      if (mic) mic.wired = false; // its devices close below, or with the mixer
       micState = "off";
       report();
     }
+    const phoneOn = phone.on && !following();
+    if (!mic && phoneOn) openMixer();
+    else if (mic && !want() && !phoneOn) stopMic();
+    else if (mic && phoneOn && !mic.fast && !rec) reopenMixer(); // was open for wired mics only
     syncRecording();
     if (!mic) return;
     // Until someone taps the screen, the browser keeps the sound off.
     if (interacted && mic.ctx.state === "suspended") mic.ctx.resume();
     mic.chain.set({ volume: display.mic_volume, reverb: display.reverb, echo: display.echo, voice: display.voice, muted: display.muted });
+    setPhone();
     syncMics().catch(() => flash("Couldn't open that microphone."));
   }
+
+  // ---- A singer's phone as a mic: one more strip in the same mix, so the level, balance, reverb,
+  // echo, voice and recording all work on it. The server only sends one here once the host said yes. ----
+  const phone = { on: false, muted: false };
+  const outputMs = () => mic ? ((mic.ctx.baseLatency || 0) + (mic.ctx.outputLatency || 0)) * 1000 : 0;
+  const fromPhone = KQPhone.receiver({ send, outputMs, changed: () => plugPhone() });
+  // The sound comes straight from the phone, so it would outlive a server that restarted or a "phone
+  // off" this screen missed. On every (re)connect it stops until the server says a phone is on.
+  let phoneGone = null;
+  function recheckPhone() {
+    if (!phone.on) return;
+    fromPhone.drop();
+    plugPhone();
+    clearTimeout(phoneGone);
+    phoneGone = setTimeout(() => onPhone({ on: false }), 2000); // a moment, so a blip doesn't cut a recording
+  }
+  function onPhone(msg) {
+    clearTimeout(phoneGone);
+    if (msg.on && !phone.on) { lowest = Infinity; creeping = reopened = 0; }
+    phone.on = !!msg.on;
+    phone.muted = !!msg.muted;
+    if (!phone.on) { fromPhone.drop(); plugPhone(); }
+    applyMic();
+  }
+  let plugs = 0;
+  async function plugPhone() {
+    const m = mic, mine = ++plugs;
+    if (!m) return;
+    if (m.phone) { m.phone.remove(); m.phone = null; }
+    const source = phone.on ? await fromPhone.source(m.ctx).catch(() => null) : null;
+    if (!source || mine !== plugs || mic !== m) return;
+    m.phone = m.chain.add(source, 1, 0);
+    setPhone();
+    tellPhone();
+  }
+  const setPhone = () => { if (mic && mic.phone) mic.phone.set({ volume: phone.muted ? 0 : display.phone_volume, pan: display.phone_pan }); };
+  // The phone says "Live" once its sound really comes out here, not before.
+  const tellPhone = () => { if (phone.on && fromPhone.ready) send({ type: "phone-on", n: fromPhone.n, on: !!mic.phone && mic.ctx.state === "running" }); };
+
+  // The same mix in a fresh AudioContext. Mics that are open stay open.
+  function reopenMixer() {
+    const old = mic;
+    openMixer(old.rate);
+    mic.wired = old.wired;
+    for (const [id, open] of old.streams) mic.streams.set(id, { ...open, source: mic.ctx.createMediaStreamSource(open.stream) });
+    closeMixer(old);
+    if (interacted && mic.ctx.state === "suspended") mic.ctx.resume();
+  }
+  // How late the computer's own sound output runs can creep up while it plays, and only a fresh one
+  // brings it back down. Never in the middle of a recording, which would cut the take in two.
+  let lowest = Infinity, creeping = 0, reopened = 0;
+  setInterval(() => {
+    const now = outputMs();
+    if (!mic || !mic.phone || mic.ctx.state !== "running" || !now) { creeping = 0; return; }
+    lowest = Math.min(lowest, now);
+    creeping = now >= lowest + 15 ? creeping + 1 : 0;
+    if (creeping < 3 || rec || reopened >= 10) return;
+    creeping = 0;
+    reopened++;
+    reopenMixer();
+    applyMic();
+  }, 3000);
 
   // ---- Recording. When the host switches it on, this screen records each performance (the mic
   // with its reverb, plus the music for library songs) and uploads it when the song changes or
@@ -1057,6 +1145,7 @@
   showBadge(6000);
 
   live(refresh, {
+    ondata: (pcm) => fromPhone.sound(pcm),
     onopen: (ws) => {
       sock = ws;
       if (monitor) return send({ type: "monitor", token: (keys.get(code + ":singer") || keys.get(code) || {}).token });
@@ -1065,10 +1154,12 @@
     onmessage: (msg) => {
       if (msg.type === "command") onCommand(msg);
       else if (msg.type === "clock") onClock(msg);
-      else if (msg.type === "welcome") onWelcome(msg);
+      else if (msg.type === "welcome") { recheckPhone(); onWelcome(msg); }
       else if (msg.type === "waiting" && msg.code) showPairing(msg.code); // without a code it's news for the host page
       else if (msg.type === "sound") onSound(msg);
       else if (msg.type === "meters") meters = !!msg.on;
+      else if (msg.type === "phone") onPhone(msg);
+      else if (msg.type.startsWith("phone-")) fromPhone.hear(msg);
       else if (msg.type === "removed") {
         // The host took this screen out: forget its key and ask to be let in again.
         localStorage.removeItem(screenKey);

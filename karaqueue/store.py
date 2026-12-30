@@ -138,7 +138,10 @@ ROOM_OPTIONS = {"songs_per_singer": None, "youtube": True, "library": True, "sou
                 # A kept room is one a crew comes back to every week: same code, guests stay signed in.
                 # keep_days: days unused before it's deleted, 0 never.
                 # new_night: once it's been quiet new_night_hours, the next visit starts a fresh queue.
-                "keep": False, "keep_days": 90, "new_night": True, "new_night_hours": 12}
+                "keep": False, "keep_days": 90, "new_night": True, "new_night_hours": 12,
+                # phone_mic: singers can ask to use their phone as the mic. phone_mic_who: "turn", only
+                # whoever is up now or next, or "anyone".
+                "phone_mic": False, "phone_mic_who": "turn"}
 HOST_ONLY = ("sound", "keep", "keep_days", "new_night", "new_night_hours")
 
 DEVICES = 5  # phones one singer can be signed in on at once; the oldest is signed out past that
@@ -591,6 +594,9 @@ class Store:
                 elif key == "sound":
                     if not isinstance(value, str) or not re.fullmatch(r"[A-Za-z0-9-]{8,40}|", value):
                         raise Error("Sound must come from one of the room's screens")
+                elif key == "phone_mic_who":
+                    if value not in ("turn", "anyone"):
+                        raise Error("Who can ask for the phone mic must be turn or anyone")
                 elif not isinstance(value, bool):
                     raise Error(f"{key} must be true or false")
                 options[key] = value
@@ -599,6 +605,34 @@ class Store:
     def sound(self, code: str) -> str:
         with self.lock:
             return self._options(self._room(code))["sound"]
+
+    # -- phones as mics: who may, and what's going on. phonemic.py has the live part ---
+
+    def phone_singer(self, code: str, token: Optional[str]) -> dict:
+        """The singer behind `token`, along with the room's phone_mic_state."""
+        with self.lock:
+            role, singer_id = self.auth(code, token)
+            if role != "singer":
+                raise Error("Join the room as a singer first, then your phone can be the mic.", 403)
+            state = self.phone_mic_state(code)
+            if not state["on"]:
+                raise Error("Phone mics are off in this room.", 403)
+            return {"id": singer_id, "name": self._singer(self._room(code), singer_id)["name"], **state}
+
+    def phone_mic_state(self, code: str) -> dict:
+        """What decides who may ask for the phone mic and who keeps it: the room's switch, who's up now and
+        next (or anyone may), the song that's on and who's here."""
+        with self.lock:
+            room = self._room(code)
+            song = self._one("SELECT id, singer_id FROM songs WHERE id = ?", room["current_song_id"])
+            options, upcoming = self._options(room), self._pick_next(room)
+            spots = {upcoming["singer_id"]: "Up next"} if upcoming else {}
+            if song:
+                spots[song["singer_id"]] = "Up now"
+            return {"on": options["phone_mic"], "anyone": options["phone_mic_who"] == "anyone", "spots": spots,
+                    "night": room["night_at"],
+                    "song": song["id"] if song else None, "singer": song["singer_id"] if song else None,
+                    "singers": {s["id"] for s in self._rotation(room["id"])}}
 
     def new_night(self, code: str, token: Optional[str]) -> None:
         """The host starts the night over: the queue and the turn clear, singers and recordings stay."""

@@ -34,6 +34,7 @@ from .guards import Logins, Protect
 from .limits import SOCKETS, Limiter
 from .media import Library, lookup, naming_rule
 from .oidc import COOKIE as OIDC_COOKIE, SESSION_COOKIE as OIDC_SESSION_COOKIE, SECONDS as OIDC_SECONDS, OIDC
+from .phonemic import same_network
 from .public import PublicAccess, default_gateway, in_container, listen_port, local_ip_for
 from .tunnel import Tunnel
 from .settings import PUBLIC_ACCESS, RULES_KEY, TUNNEL, SECRET, Settings, _scrypt, env_name, hash_password, password_matches
@@ -107,6 +108,8 @@ class DisplayIn(BaseModel):
     echo: Optional[int] = None
     voice: Optional[str] = None
     mics: Optional[list] = None
+    phone_volume: Optional[int] = None
+    phone_pan: Optional[int] = None
     record: Optional[bool] = None
     action: Optional[str] = None
     time: Optional[float] = None  # with action "seek": where to jump to, in seconds
@@ -122,6 +125,13 @@ class OptionsIn(BaseModel):
     keep_days: Optional[int] = None
     new_night: Optional[bool] = None
     new_night_hours: Optional[int] = None
+    phone_mic: Optional[bool] = None
+    phone_mic_who: Optional[str] = None
+
+
+class PhoneIn(BaseModel):
+    singer: int
+    allow: bool
 
 
 class SaveIn(BaseModel):
@@ -292,6 +302,7 @@ def create_app(store: Optional[Store] = None) -> FastAPI:
     app.state.public = public
     app.state.tunnel = tunnel
     hub = Hub(store)
+    hub.phones.enabled = lambda: cfg.get("phone_mics") == "on"
     app.state.hub = hub  # tests wait on it for sockets to finish closing
     app.state.open_sockets = 0  # sockets whose handler hasn't finished hub.disconnect yet
 
@@ -635,6 +646,7 @@ def create_app(store: Optional[Store] = None) -> FastAPI:
     def room_state(code: str):
         new_night_check(code)
         state = store.state(code)
+        state["phone_mics"] = hub.phones.enabled()  # the server's switch, which wins over the room's
         np = state["now_playing"]
         dl, lib = downloads(), library()
         # With downloads on, YouTube songs only ever play from disk, like library songs: lots of
@@ -671,11 +683,17 @@ def create_app(store: Optional[Store] = None) -> FastAPI:
     @app.get("/api/rooms/{code}/host")
     def host_state(code: str, tok: Optional[str] = Depends(token)):
         new_night_check(code)
-        return store.host_state(code, tok)
+        return {**store.host_state(code, tok), "phone_mics": hub.phones.enabled()}
 
     @app.get("/api/rooms/{code}/me")
-    def me(code: str, tok: Optional[str] = Depends(token)):
-        return store.me(code, tok)
+    def me(code: str, request: Request, tok: Optional[str] = Depends(token)):
+        mine = store.me(code, tok)
+        if mine["role"] == "host":
+            return mine
+        # Whether this phone looks to be on the same network as the screen it would sing through.
+        display = hub.displays.get(code.upper(), {}).get(hub.phones.screen_for(code))
+        there = getattr(display["ws"].state, "address", "") if display else ""
+        return {**mine, "phone_mic": hub.phones.allowed(code, mine["id"]), "same_network": same_network(address(request), there)}
 
     async def changed(code: str, result=None):
         store.touch(code)
@@ -864,6 +882,30 @@ def create_app(store: Optional[Store] = None) -> FastAPI:
     async def let_display_in(code: str, wait_id: str, body: FlagIn, tok: Optional[str] = Depends(token)):
         store.require_host(code, tok)
         await hub.let_in(code, wait_id, body.value)
+        return {"ok": True}
+
+    # Phones as mics: who's asking, who's on. The phone itself does its part over its socket.
+    @app.get("/api/rooms/{code}/phone-mic")
+    def phone_mic(code: str, tok: Optional[str] = Depends(token)):
+        store.require_host(code, tok)
+        return hub.phones.state(code)
+
+    @app.post("/api/rooms/{code}/phone-mic")
+    async def answer_phone(code: str, body: PhoneIn, tok: Optional[str] = Depends(token)):
+        store.require_host(code, tok)
+        await hub.phones.answer(code, body.singer, body.allow)
+        return {"ok": True}
+
+    @app.put("/api/rooms/{code}/phone-mic/muted")
+    async def mute_phone(code: str, body: FlagIn, tok: Optional[str] = Depends(token)):
+        store.require_host(code, tok)
+        await hub.phones.mute(code, body.value)
+        return {"ok": True}
+
+    @app.delete("/api/rooms/{code}/phone-mic")
+    async def turn_off_phone(code: str, tok: Optional[str] = Depends(token)):
+        store.require_host(code, tok)
+        await hub.phones.turn_off(code)
         return {"ok": True}
 
     # Recordings: a screen with recording switched on uploads each performance when the song
@@ -1181,6 +1223,13 @@ def create_app(store: Optional[Store] = None) -> FastAPI:
             public.poke()  # and the thread works out its next look from the new settings
         if key in TUNNEL:
             tunnel.changed()
+        if key == "phone_mics":
+            from_thread.run(tell_every_room)
+
+    async def tell_every_room() -> None:
+        # Turned off, whoever is singing into a phone goes off now, and open pages drop the button.
+        for code in list(hub.rooms):
+            await hub.notify(code)
 
     @app.post("/api/admin/public/check", dependencies=[Depends(admin)])
     def admin_public_check():
@@ -1451,8 +1500,16 @@ def create_app(store: Optional[Store] = None) -> FastAPI:
         return saver().list() if saver() else []
 
     async def read(ws: WebSocket) -> Optional[dict]:
-        """The next message, or None when it's too long or isn't a JSON object."""
-        text = await ws.receive_text()
+        """The next message, or None when it's too long or isn't a JSON object. A phone's sound (the
+        only thing sent as bytes) goes straight on to its screen."""
+        await asyncio.sleep(0)  # with messages queued up, receive() never gives the other rooms a turn
+        event = await ws.receive()
+        if event["type"] == "websocket.disconnect":
+            raise WebSocketDisconnect(event.get("code") or 1000)
+        if event.get("bytes") is not None:
+            await hub.phones.sound(ws.path_params["code"], ws, event["bytes"])
+            return None
+        text = event.get("text") or ""
         if len(text) > 10000:
             return None
         try:
@@ -1490,11 +1547,12 @@ def create_app(store: Optional[Store] = None) -> FastAPI:
     @app.websocket("/ws/{code}")
     async def socket(ws: WebSocket, code: str):
         # The server pushes "something changed" and clients refetch what they're allowed to see.
-        # A client can say back only four things: who it's signed in as (read only past the wrong code
-        # limit), a screen describing itself, the host asking for mic levels, or a singer's phone
-        # asking to follow the song's clock for its lyrics view.
+        # A client can say back only five things: who it's signed in as (read only past the wrong code
+        # limit), a screen describing itself, the host asking for mic levels, a singer's phone asking to
+        # follow the song's clock for its lyrics view, or a phone being the mic (phonemic.py).
         # Accepting before closing lets the page see why (closing first reaches it as 1006).
         scale, who = cfg.get("rate_limit"), address(ws)
+        ws.state.address = who
         await ws.accept()
         if scale > 0 and sockets_from.get(who, 0) >= max(1, round(SOCKETS * scale)):
             await ws.close(code=4429)
@@ -1523,7 +1581,7 @@ def create_app(store: Optional[Store] = None) -> FastAPI:
                 while True:
                     if message:
                         await hub.receive(code, ws, message, who, lambda: limiter.take("pair", who, scale),
-                                          cfg.get("screens_per_address"))
+                                          cfg.get("screens_per_address"), lambda: limiter.take("mic", who, scale))
                     message = await read(ws)
             finally:
                 # Run the goodbye broadcast as its own task: a client dropping mid-broadcast cancels this
@@ -1566,7 +1624,7 @@ def server_options(env=os.environ) -> dict:
     """How uvicorn runs the app, for the `karaqueue` command and the desktop app."""
     # Client addresses come from X-Forwarded-For only when the request came from one of these
     # (comma-separated addresses or networks, or * for any). The rate limits depend on it.
-    # Clients only ever send the server short JSON over the socket.
+    # Clients only ever send the server short JSON over the socket, or a phone's sound in small pieces.
     return dict(ws_max_size=16 * 1024, host=env.get("KARAQUEUE_HOST", "0.0.0.0"),
                 port=int(env.get("KARAQUEUE_PORT", "8000")), proxy_headers=True,
                 forwarded_allow_ips=env.get("KARAQUEUE_TRUSTED_PROXIES") or "127.0.0.1",

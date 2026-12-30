@@ -158,3 +158,116 @@ body.monitor-open { overflow: hidden; }
 }
 @media (prefers-reduced-motion: reduce) { .monitor { animation: none; } .monitor .sync.off::before { animation: none; } }
 #account-blurb strong { color: var(--text); }
+
+/* ---- Your phone as the room's mic. ---- */
+.mic-card { display: grid; gap: .75rem; }
+.mic-card .head { display: flex; gap: .8rem; align-items: center; }
+.mic-card h3 { margin: 0; }
+.mic-card p { margin: 0; font-size: var(--fs-small); color: var(--muted); }
+.mic-badge { width: 2.75rem; height: 2.75rem; border-radius: 14px; display: grid; place-items: center; background: var(--pill-accent-bg); color: var(--accent); flex: none; }
+.mic-badge.locked { background: var(--raised); color: var(--faint); }
+.mic-badge svg { width: 1.4rem; height: 1.4rem; }
+.mic-card button svg, .mic-body button svg { width: 1.2rem; height: 1.2rem; }
+
+/* Its page: one phone screen, over the room. The round button gives way first when it's short. */
+.mic-view { position: fixed; inset: 0; z-index: 40; background: var(--ground); display: flex; flex-direction: column; }
+.mic-view .top { flex: none; gap: .6rem; min-height: 3.25rem; padding: max(.25rem, env(safe-area-inset-top)) max(1rem, env(safe-area-inset-right)) .25rem max(1rem, env(safe-area-inset-left)); border-bottom: 0; }
+.mic-view .top button { width: 2.75rem; height: 2.75rem; margin-left: -.6rem; padding: 0; border-radius: 50%; flex: none; }
+.mic-view .top button svg { width: 1.375rem; height: 1.375rem; }
+.mic-view .top h2 { flex: 1; min-width: 0; margin: 0; font-size: 1.25rem; font-weight: 600; letter-spacing: -.015em; line-height: 1.15; display: -webkit-box; -webkit-line-clamp: 2; line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+body:has(.mic-view:not([hidden])) #flash { top: calc(4rem + env(safe-area-inset-top)); bottom: auto; } /* clear of the buttons */
+.mic-body { flex: 1; min-height: 0; overflow-y: auto; width: 100%; max-width: 30rem; margin-inline: auto; padding: .5rem max(1rem, env(safe-area-inset-right)) max(1.25rem, env(safe-area-inset-bottom)) max(1rem, env(safe-area-inset-left)); display: flex; flex-direction: column; gap: 1.1rem; }
+.mic-body:has(.mute-space) { gap: .75rem; }
+.mic-body > * { flex: none; }
+.mic-body p { margin: 0; }
+.big-h { font-size: 2.1rem; font-weight: 700; line-height: 1; letter-spacing: -.03em; margin: .5rem 0; font-stretch: 92%; max-width: 11ch; text-wrap: balance; overflow-wrap: anywhere; }
+.center { text-align: center; }
+.center .big-h { font-size: 1.9rem; max-width: none; }
+.steps { list-style: none; margin: 0; padding: 0; display: grid; gap: .9rem; }
+.steps li { padding: 0; margin: 0; display: grid; grid-template-columns: 2.5rem 1fr; gap: .75rem; align-items: start; }
+.steps .ic { width: 2.5rem; height: 2.5rem; border-radius: 12px; display: grid; place-items: center; background: var(--raised); color: var(--gold); }
+.steps .ic svg { width: 1.25rem; height: 1.25rem; }
+.steps strong { display: block; }
+.steps div > span { color: var(--muted); font-size: var(--fs-small); }
+.callout { background: var(--raised); border: 1px solid var(--line); border-radius: 14px; padding: .8rem .9rem; font-size: var(--fs-small); color: var(--muted); }
+.callout strong { color: var(--text); }
+.stack { display: grid; gap: .6rem; }
+.net-warn { display: flex; gap: .65rem; align-items: center; border-radius: 14px; padding: .7rem .9rem; font-size: var(--fs-small); line-height: 1.4; color: var(--text); background: color-mix(in srgb, var(--warning) 12%, var(--surface)); border: 1px solid color-mix(in srgb, var(--warning) 45%, transparent); }
+.net-warn svg { width: 1.2rem; height: 1.2rem; flex: none; color: var(--warning); }
+.net-warn strong { color: var(--warning); }
+.net-warn.bad { background: var(--pill-negative-bg); border-color: var(--negative); }
+.net-warn.bad svg, .net-warn.bad strong { color: var(--negative); }
+.wait-dots { display: inline-flex; gap: .45rem; margin: 1.25rem auto .5rem; }
+.wait-dots i { width: .7rem; height: .7rem; border-radius: 50%; background: var(--accent); }
+.wait-dots i:nth-child(2) { animation-delay: .15s; background: var(--gold); }
+.wait-dots i:nth-child(3) { animation-delay: .3s; background: var(--red); }
+
+/* The level: green to gold to red, with a number beside it so it isn't only the color. */
+.meter { display: grid; grid-template-columns: repeat(24, 1fr); gap: 3px; height: 1.1rem; }
+.mic-body .panel .meter { margin-top: .75rem; }
+.meter i { border-radius: 3px; background: var(--raised); }
+.meter i.on { background: var(--positive); }
+.meter i.on.mid { background: var(--gold); }
+.meter i.on.hot { background: var(--red); }
+.meter-row { display: flex; justify-content: space-between; font-size: var(--fs-small); color: var(--muted); margin-top: .35rem; font-variant-numeric: tabular-nums; }
+
+.live-top { display: flex; justify-content: center; margin-top: .25rem; }
+.pill { display: inline-flex; align-items: center; gap: .4rem; padding: .2rem .65rem; border-radius: 999px; font-size: var(--fs-small); font-weight: 600; background: var(--raised); color: var(--muted); max-width: 100%; }
+.pill svg { width: 1.2rem; height: 1.2rem; }
+.pill.live { background: var(--pill-accent-bg); color: var(--accent); }
+.pill.warn { background: var(--pill-negative-bg); color: var(--negative); }
+.pill .dot { width: .5rem; height: .5rem; border-radius: 50%; background: currentColor; flex: none; }
+.mute-space { flex: 1 1 0 !important; min-height: 5rem; display: grid; place-items: center; container-type: size; }
+.mute-btn { width: min(210px, 88cqh, 72cqw); height: min(210px, 88cqh, 72cqw); min-height: 0; padding: 0; border-radius: 50%; display: grid; place-items: center; align-content: center; gap: .35rem; background: var(--pill-accent-bg); color: var(--accent); border: 2px solid color-mix(in srgb, var(--accent) 55%, transparent); font-size: 1.05rem; position: relative; }
+.mute-btn:hover { background: var(--pill-accent-bg); }
+.mute-icon { display: grid; }
+.mic-body .mute-btn svg { width: min(4.25rem, 30cqh); height: min(4.25rem, 30cqh); }
+.mute-btn::before { content: ""; position: absolute; inset: -10px; border-radius: 50%; border: 2px solid var(--accent); opacity: var(--glow, 0); transform: scale(calc(1 + var(--glow, 0) * .06)); pointer-events: none; }
+.mute-btn[aria-pressed="true"] { background: var(--pill-negative-bg); color: var(--negative); border-color: var(--negative); }
+.mute-btn[aria-pressed="true"]::before { opacity: 0; }
+@container (max-height: 9.5rem) { .mute-btn:not(.bar) { font-size: .75rem; gap: 0; } }
+.duo { display: grid; grid-template-columns: 1fr 1fr; gap: .6rem; }
+.duo button { padding-inline: .25rem; white-space: nowrap; font-size: var(--fs-body); }
+.oops { margin-block: auto; border: 1px solid var(--negative); background: var(--pill-negative-bg); border-radius: var(--radius-card); padding: 1.25rem; display: grid; gap: .5rem; }
+.oops strong { font-family: var(--display); font-size: 1.6rem; line-height: 1.1; letter-spacing: -.02em; }
+.oops p { color: var(--muted); }
+.oops button { margin-top: .6rem; min-height: 3.25rem; }
+
+/* With the lyrics up, the picture gets the spare room and the button becomes a bar. */
+.lyr-pic { border-radius: 16px; overflow: hidden; background: #000; color: #fff; }
+.with-lyrics .lyr-pic { flex: 0 1 auto; margin-block: auto; min-height: 7.5rem; display: flex; flex-direction: column; }
+.lyr-pic .pic { min-height: 0; flex: 0 1 auto; width: 100%; aspect-ratio: 16 / 9; display: grid; place-content: center; gap: .35rem; text-align: center; background: #000; }
+.lyr-pic .pic:has(.video) { place-content: stretch; }
+.lyr-pic .video { width: 100%; height: 100%; border: 0; display: block; }
+.lyr-pic .pic strong { font-family: var(--display); font-size: 1.35rem; }
+.lyr-pic .pic span { color: rgba(255, 255, 255, .75); }
+.lyr-pic .cap { flex: none; display: flex; justify-content: space-between; padding: .4rem .8rem; font-size: var(--fs-small); color: rgba(255, 255, 255, .75); background: #0d0a0d; min-height: 2rem; }
+.lyr-pic .sync { display: inline-flex; align-items: center; gap: .4rem; }
+.lyr-pic .sync::before { content: ""; width: .5rem; height: .5rem; border-radius: 50%; background: #8fe3a0; }
+.lyr-pic .sync.off::before { background: #ffce8d; }
+.with-lyrics .mute-space { flex: none !important; min-height: 0; container-type: normal; }
+.mute-btn.bar { width: 100%; height: 4rem; border-radius: 22px; grid-auto-flow: column; gap: .75rem; }
+.mic-body .mute-btn.bar svg { width: 2.2rem; height: 2.2rem; }
+.mute-btn.bar::before { border-radius: 26px; inset: -4px; }
+
+/* The mic follows you around the room. */
+.mic-bar { position: fixed; z-index: 30; left: max(.75rem, calc(50vw - 24rem)); right: max(.75rem, calc(50vw - 24rem)); bottom: max(.75rem, env(safe-area-inset-bottom)); display: flex; align-items: center; gap: .5rem; padding: .5rem; border-radius: 20px; background: var(--raised); border: 1px solid color-mix(in srgb, var(--accent) 55%, var(--line)); box-shadow: 0 12px 32px #0009; }
+.mic-bar .open { flex: 1; min-width: 0; justify-content: flex-start; text-align: left; gap: .75rem; background: none; color: var(--text); padding: .2rem; border-radius: 14px; }
+.mic-bar .open:hover { background: var(--control); }
+.mic-bar .txt { flex: 1; min-width: 0; display: grid; gap: .3rem; line-height: 1.2; }
+.mic-bar .txt small { color: var(--muted); font-weight: 400; font-size: var(--fs-small); }
+.mic-bar .meter { width: 100%; max-width: 9rem; height: .5rem; gap: 2px; grid-template-columns: repeat(16, 1fr); }
+.mic-bar .meter i:not(.on) { background: var(--control); }
+.mic-bar .mic-badge, .mic-bar button.icon { width: 3rem; height: 3rem; }
+.mic-bar button.icon { background: var(--pill-accent-bg); color: var(--accent); flex: none; }
+.mic-bar.off { border-color: var(--negative); }
+.mic-bar.off .mic-badge, .mic-bar.off button.icon { background: var(--pill-negative-bg); color: var(--negative); }
+body.has-mic-bar main.room { padding-bottom: 7.5rem; }
+body.has-mic-bar #flash { bottom: 6.25rem; }
+@media (prefers-reduced-motion: no-preference) {
+  .mic-bar:not([hidden]) { animation: rise var(--standard) var(--ease-out); }
+  .pill.live .dot { animation: mic-blink 1.6s infinite; }
+  .wait-dots i { animation: mic-bob 1.2s infinite var(--ease); }
+  @keyframes mic-blink { 50% { opacity: .35; } }
+  @keyframes mic-bob { 0%, 60%, 100% { transform: translateY(0); opacity: .5; } 30% { transform: translateY(-8px); opacity: 1; } }
+}

@@ -47,6 +47,9 @@ SETTINGS = [
     ("screens_per_address", int, 4, "Rooms", "Screens asking to join from one network",
      "How many screens on one internet connection can wait for the host to let them in at once. "
      "Raise it if you set up lots of TVs at a time."),
+    ("phone_mics", str, "on", "Rooms", "Phones as microphones",
+     "On lets each host turn on phone mics for their room, so singers can use their own phone as the mic. It's "
+     "off in a room until they do. Off turns them off everywhere, and anyone singing into a phone goes off right away."),
     ("media_dir", str, "", "Song library", "Library folders",
      "Folders of karaoke songs on the server, separated by \":\". Empty turns the library off. "
      "The Library tab adds and removes them one at a time."),
@@ -140,6 +143,7 @@ ENV_ONLY = {"ytdlp", "forward_to_port", "cloudflared", "tailscale"}
 FOLDERS = ("media_dir", "save_dir", "downloads_dir", "recordings_dir")
 # Settings that are one of a few values: value -> label.
 CHOICES = {"new_rooms": {"accounts": "Account holders", "anyone": "Anyone"},
+           "phone_mics": {"on": "On", "off": "Off for all rooms"},
            "oidc_default_role": {"host": "Host", "none": "No access"},
            "oidc_only": {"off": "Off", "on": "On"},
            "who_saves": {"admins": "Admins", "hosts": "Hosts too"},

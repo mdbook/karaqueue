@@ -22,7 +22,7 @@
     <span class="visually-hidden" id="host-link-note">This QR code and link sign whoever uses them in as host. Only share it with co-hosts.</span>
   </header>
 
-  <div class="workspace-title"><div><h2 id="view-title" tabindex="-1">The queue</h2><p id="view-description">A great night, one singer at a time.</p></div><a class="button ghost small" id="guest-view" target="_blank" rel="noopener">Guest view</a></div>
+  <div class="workspace-title"><div><h2 id="view-title" tabindex="-1">The queue</h2><p id="view-description">A great night, one singer at a time.</p></div><div class="live-chip" id="phone-chip" role="group" aria-label="Phone mic" hidden></div><a class="button ghost small" id="guest-view" target="_blank" rel="noopener">Guest view</a></div>
   <div class="room-stats view-overview"><span><strong id="stat-singers">0</strong> singers</span><span><strong id="stat-songs">0</strong> songs queued</span><span id="requests-status">Requests open</span></div>
   <div class="board">
     <div class="col">
@@ -80,6 +80,22 @@
           Add another screen by opening <span class="screen-url"></span> on it.
           <button class="quiet small copy-screen" type="button">Copy link</button>
         </p>
+      </section>
+
+      <section class="phone-mics view-screens" aria-labelledby="phones-heading">
+        <div class="section-head"><h2 id="phones-heading">Phone mics</h2><span class="tag">1 per room</span></div>
+        <div class="card rules">
+          <div class="setting-line phones-switch"><div class="grow"><strong id="phones-label">Let singers use their phone as a mic</strong><p class="setting-note" id="phones-note"></p></div>
+            <button type="button" class="switch" id="phones-on" role="switch" aria-checked="false" aria-labelledby="phones-label" aria-describedby="phones-note"></button></div>
+          <div class="phones-more" id="phones-more" hidden>
+            <div class="setting" role="group" aria-labelledby="phones-who-label">
+              <span class="setting-label" id="phones-who-label">Who can ask</span>
+              <div class="setting-body"><div class="setting-line"><div class="segmented grow" id="phones-who"></div></div></div>
+            </div>
+            <h3>Asking now</h3>
+            <div id="phones-asking" class="req-list"></div>
+          </div>
+        </div>
       </section>
     </div>
 
@@ -236,6 +252,7 @@
   <div class="grow dock-now" id="dock-now"></div>
   <button class="next" id="dock-next" type="button">Next song</button>
 </div>
+<div class="toasts" id="phone-toasts" aria-live="assertive"></div>
 <div id="flash" role="status" aria-live="polite" hidden></div>
 
 <script src="/static/kq.js"></script>
@@ -269,6 +286,7 @@
     "rec-off": "M12 6.5a5.5 5.5 0 1 0 0 11a5.5 5.5 0 1 0 0-11z",
     more: "M5 10.25a1.75 1.75 0 1 0 0 3.5a1.75 1.75 0 1 0 0-3.5zM12 10.25a1.75 1.75 0 1 0 0 3.5a1.75 1.75 0 1 0 0-3.5zM19 10.25a1.75 1.75 0 1 0 0 3.5a1.75 1.75 0 1 0 0-3.5z",
     close: "M7 7l10 10M17 7L7 17",
+    phone: "M8 2h8a2 2 0 0 1 2 2v16a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2zM11 18h2",
     note: "M9 18V5l11-2v13M9 18a3 3 0 1 1-6 0 3 3 0 0 1 6 0zM20 16a3 3 0 1 1-6 0 3 3 0 0 1 6 0z",
   };
   const FILLED = new Set(["play", "pause", "rec", "more"]);
@@ -312,6 +330,8 @@
     renderSingers();
     renderRules();
     renderSound();
+    renderPhones();
+    refreshPhones();
   });
 
   // ---- Where the sound comes from: each screen on its own, one screen, or this page. Picking
@@ -432,6 +452,7 @@
         h("div", { class: "grow singer-name" },
           h("span", { class: "name" }, s.name),
           s.hidden ? h("span", { class: "tag skipped" }, "Skipped") : null,
+          phones.live && phones.live.singer === s.id ? h("span", { class: "tag singing" }, icon("phone"), "Phone mic") : null,
           s.name === singing ? h("span", { class: "tag singing" }, "Singing") : s.name === next ? h("span", { class: "tag next-up" }, "Up next") : null),
         h("div", { class: "tools" },
           iconButton("up", "Move " + s.name + " earlier", i === 0, () => api("PUT", base + "/rotation", { order: swap(ids, i, -1) })),
@@ -598,15 +619,98 @@
     }
   }
 
+  // ---- Phones as mics: who's asking, who's on, and the switch for this room. The sound itself
+  // goes from the phone to the screen; this page only says yes, mute and off. ----
+  let phones = { live: null, asking: [], screen: "" }, phoneAsk = 0;
+  const phonesOn = () => !!state && state.phone_mics && state.options.phone_mic;
+  async function refreshPhones(msg = {}) {
+    const mine = ++phoneAsk;
+    let fresh;
+    try { fresh = await api("GET", base + "/phone-mic"); } catch (e) { return; }
+    if (msg.why === "wrapped") flash("Song's over, so " + msg.name + "'s phone mic is off.", "ok");
+    else if (msg.why === "stopped") flash(msg.name + " stopped using their phone mic.", "ok");
+    else if (msg.why) flash(msg.name + "'s phone mic is off.", "ok");
+    if (mine !== phoneAsk) return; // a newer answer is on its way
+    const who = phones.live && phones.live.singer;
+    phones = fresh;
+    if (state && who !== (phones.live && phones.live.singer)) renderSingers();
+    renderPhones();
+  }
+
+  const phoneMuted = act((on) => api("PUT", base + "/phone-mic/muted", { value: on }));
+  const phoneOff = act(() => api("DELETE", base + "/phone-mic"));
+  const answerPhone = act(async (p, allow) => {
+    await api("POST", base + "/phone-mic", { singer: p.singer, allow });
+    flash(allow ? p.name + "'s phone is the mic now." : "Okay, " + p.name + " stays off the mic.", "ok");
+  });
+  const answers = (p, no, yes) => [
+    h("button", { type: "button", class: "ghost small", onclick: () => answerPhone(p, false) }, no),
+    h("button", { type: "button", class: "small", onclick: () => answerPhone(p, true) }, yes)];
+
+  // In the header on every view: who's on, how loud, mute and off.
+  const chipMeter = meterEl("Level of the phone mic"), chipText = h("span", {}), chipSignal = h("span", { class: "tag" }, "No signal");
+  const chipIcon = h("span", { class: "chip-icon" });
+  const chipMute = h("button", { type: "button", class: "icon", onclick: () => phoneMuted(!phones.live.muted) });
+  const chipOff = h("button", { type: "button", class: "icon", onclick: () => phoneOff() }, icon("close"));
+  $("phone-chip").append(chipIcon, chipText, chipSignal, chipMeter, chipMute, chipOff);
+
+  $("phones-on").onclick = act(() => api("PUT", base + "/options", { phone_mic: !state.options.phone_mic }));
+  let shownAsks = "";
+  function renderPhones() {
+    if (!state) return;
+    const { live, asking } = phones, on = phonesOn(), whose = live ? live.name + "'s phone" : "";
+    $("phone-chip").hidden = !live;
+    if (live) {
+      $("phone-chip").classList.toggle("is-muted", live.muted);
+      chipIcon.replaceChildren(icon(live.muted ? "mic-off" : "phone"));
+      chipText.textContent = whose + (!live.signal ? "" : live.muted ? " muted" : " live");
+      chipSignal.hidden = live.signal;
+      chipMeter.hidden = !live.signal;
+      chipMute.replaceChildren(icon(live.muted ? "mic" : "mic-off"));
+      chipMute.setAttribute("aria-label", (live.muted ? "Unmute " : "Mute ") + whose);
+      chipOff.setAttribute("aria-label", "Turn off " + whose);
+    }
+    $("phones-on").disabled = !state.phone_mics;
+    $("phones-on").setAttribute("aria-checked", String(!!on));
+    const screen = shownDisplays.find((d) => d.id === phones.screen);
+    $("phones-note").textContent = !state.phone_mics ? "The admin turned phone mics off for every room on this server."
+      : !screen ? "Just for this room. Their voice plays through your screen, so open one first."
+      : "Just for this room. Their voice plays through " + (screen.panel ? "this page" : screen.name) + ", with your reverb and echo.";
+    $("phones-more").hidden = !on;
+    show("phones-who", [["Up now or next", "turn"], ["Anyone", "anyone"]].map(([label, value]) =>
+      h("button", { type: "button", "aria-pressed": String(state.options.phone_mic_who === value),
+        onclick: act(() => api("PUT", base + "/options", { phone_mic_who: value })) }, label)));
+    paintAsking();
+    for (const t of tiles.values()) t.paint();
+    const sig = JSON.stringify([asking, live && live.singer, live && live.name]);
+    if (sig === shownAsks) return; // leave the buttons alone while someone's reaching for them
+    shownAsks = sig;
+    show("phones-asking", asking.length ? asking.map((p) => h("div", { class: "req" }, icon("phone"),
+        h("div", { class: "grow" }, h("strong", {}, p.name), h("small", {}, p.note)), h("div", { class: "acts" }, answers(p, "Deny", live ? "Swap" : "Allow"))))
+      : h("p", { class: "setting-note" }, live ? whose + " has the phone mic. One phone mic per room." : "Nobody's asking right now."));
+    show("phone-toasts", asking.map((p) => h("div", { class: "toast" + (live ? " limit" : ""), role: "group", "aria-label": "Mic request from " + p.name },
+      h("div", { class: "th" }, h("span", { class: "mic-badge" }, icon("phone")), h("div", {},
+        h("strong", {}, p.name + (live ? " wants the phone mic too" : " wants to use their phone as the mic")),
+        h("span", {}, live ? "One phone mic per room, and " + whose + " has it." : p.note + ". Your yes lasts until you turn them off."))),
+      h("div", { class: "acts" }, answers(p, live ? "Not now" : "Deny", live ? "Swap to " + p.name : "Allow")))));
+  }
+
+  // A dot on Screens & sound while a screen or a phone is asking.
+  let waitingScreens = 0;
+  function paintAsking() {
+    const nav = document.querySelector('[data-host-view="screens"]'), count = waitingScreens + phones.asking.length;
+    nav.classList.toggle("has-waiting", count > 0);
+    nav.setAttribute("aria-label", count ? "Screens & sound, " + count + " asking to join" : "Screens & sound");
+  }
+
   let seenWaiting = new Set();
   async function refreshWaiting() {
     let list;
     try { list = await api("GET", base + "/waiting"); } catch (e) { return; }
     $("waiting").hidden = !list.length;
-    // A dot on Screens & sound, and a heads-up when a new screen asks while the host is elsewhere.
-    const nav = document.querySelector('[data-host-view="screens"]');
-    nav.classList.toggle("has-waiting", list.length > 0);
-    nav.setAttribute("aria-label", list.length ? "Screens & sound, " + list.length + " asking to join" : "Screens & sound");
+    waitingScreens = list.length;
+    paintAsking();
+    // And a heads-up when a new screen asks while the host is elsewhere.
     const fresh = list.find((w) => !seenWaiting.has(w.id));
     seenWaiting = new Set(list.map((w) => w.id));
     if (fresh && document.body.dataset.view !== "screens") flash(fresh.name + " is asking to join. Let it in from Screens & sound.", "ok");
@@ -792,7 +896,8 @@
     const micListNote = noteEl();
     const defaultMeter = meterEl("Level of the default microphone");
     // The screen's levels, about ten times a second, one per mic (the default mic when none are added).
-    t.levels = (levels) => {
+    t.levels = (levels, phone) => {
+      if (phone) { phoneMeter.show(phone); chipMeter.show(phone); }
       if (!t.d.mics.length) return defaultMeter.show(levels[0]);
       [...micList.children].forEach((row, i) => row.meter.show(levels[i]));
     };
@@ -879,7 +984,44 @@
         : "A Scarlett 2i2 is one device with two inputs: add it twice and pick Input 1 and Input 2.");
     }
 
-    // Recording: saves each song this screen plays, and it needs that screen's mic.
+    // A singer's phone, while it plays through this screen: its own strip next to the wired mics.
+    const phoneMeter = meterEl("Level of the phone mic"), phoneName = h("div", { class: "mic-name" }), phoneNow = h("span", { class: "tag" });
+    const phoneMute = h("button", { type: "button", class: "ghost small", onclick: () => phoneMuted(!phones.live.muted) });
+    const phoneSlide = (key, props) => {
+      const el = h("input", { type: "range", class: "volume grow", ...props, oninput: () => {
+        t.volumeHeld = performance.now();
+        t.d = { ...t.d, [key]: Number(el.value) };
+        pending = { ...(pending || {}), [key]: t.d[key] };
+        paint();
+        if (!timer) sendVolume();
+      } });
+      return el;
+    };
+    const phoneLevel = phoneSlide("phone_volume", { min: 0, max: 100, step: 1, "aria-label": "Phone mic level" });
+    const phonePan = phoneSlide("phone_pan", { min: -100, max: 100, step: 5, "aria-label": "Phone mic balance", title: "Double-click to center",
+      ondblclick: () => { phonePan.value = 0; phonePan.dispatchEvent(new Event("input")); } });
+    phonePan.classList.add("is-muted");
+    const phoneStrip = h("div", { class: "mic-strip phone-strip", hidden: true },
+      h("div", { class: "mic-pick" }, phoneName, phoneMute, h("button", { type: "button", class: "danger small", onclick: () => phoneOff() }, "Turn off")),
+      h("div", { class: "mic-slide" }, h("span", {}, "Input"), phoneMeter),
+      h("label", { class: "mic-slide" }, h("span", {}, "Level"), phoneLevel),
+      h("label", { class: "mic-slide" }, h("span", {}, "L"), phonePan, h("span", {}, "R")),
+      h("p", { class: "setting-note" }, "Phone mics run a split second late and hear the speakers more than a wired mic, so they start a bit lower. Reverb, echo and voice work on them too."));
+    const phoneHere = () => !!phones.live && phones.screen === id;
+    function paintPhone(s) {
+      const live = phoneHere() ? phones.live : null;
+      phoneStrip.hidden = !live;
+      if (!live) return;
+      phoneName.replaceChildren(icon("phone"), h("span", {}, live.name + "'s phone"), phoneNow);
+      phoneNow.textContent = !live.signal ? "No signal" : live.muted ? "Muted" : "Live";
+      phoneNow.className = "tag" + (!live.signal ? "" : live.muted ? " muted-tag" : " singing");
+      phoneMute.replaceChildren(icon(live.muted ? "mic" : "mic-off"), live.muted ? "Unmute" : "Mute");
+      phoneLevel.value = s.phone_volume;
+      phoneLevel.style.setProperty("--fill", s.phone_volume + "%");
+      phonePan.value = s.phone_pan;
+    }
+
+    // Recording: saves each song this screen plays, and it needs that screen's mic or a phone.
     const recBtn = h("button", { class: "ghost icon rec-btn", type: "button", onclick: () => {
       t.d = { ...t.d, record: !t.d.record };
       paint();
@@ -963,7 +1105,7 @@
       h("div", { class: "segmented grow", role: "group", "aria-label": "Echo" }, echoButtons));
     const voiceSetting = setting(id, "voice", "Voice",
       h("div", { class: "segmented grow", role: "group", "aria-label": "Voice" }, voiceButtons));
-    const micsSetting = setting(id, "mics", "Microphones", [defaultMeter, micList, addMicBtn], micListNote);
+    const micsSetting = setting(id, "mics", "Microphones", [defaultMeter, micList, phoneStrip, addMicBtn], micListNote);
     const recSetting = setting(id, "record", "Record", [recBtn, recText], recNote);
     const keyNote = noteEl();
     const keySetting = setting(id, "key", "Song key",
@@ -1027,7 +1169,8 @@
       const source = from === panelId ? "this page" : (tiles.get(from) || { d: { name: "another screen" } }).d.name;
       soundGroup.hidden = elsewhere;
       setNote(elsewhereNote, elsewhere ? "Muted while the sound comes from " + source + ". Its picture follows along." : "");
-      micGroup.hidden = elsewhere || s.mic_state === "unsupported";
+      paintPhone(s);
+      micGroup.hidden = elsewhere || (s.mic_state === "unsupported" && !phoneHere());
       micBtn.replaceChildren(icon(s.mic ? "mic" : "mic-off"));
       micBtn.setAttribute("aria-label", s.mic ? "Turn the mic off" : "Turn the mic on");
       micBtn.title = micBtn.getAttribute("aria-label");
@@ -1061,9 +1204,10 @@
       recBtn.setAttribute("aria-label", s.record ? "Stop recording on " + s.name : "Record songs on " + s.name);
       recBtn.title = s.record ? "Stop recording" : "Record each song";
       // Turning it on needs the mic; turning it off never does.
-      recBtn.disabled = !s.mic && !s.record;
-      recText.textContent = !s.record ? "Off" : live ? "Recording this song" : s.mic ? "Saves every song" : "On, waiting for the mic";
-      setNote(recNote, !s.mic ? "Turn the mic on to record."
+      const canRecord = s.mic || phoneHere();
+      recBtn.disabled = !canRecord && !s.record;
+      recText.textContent = !s.record ? "Off" : live ? "Recording this song" : canRecord ? "Saves every song" : "On, waiting for the mic";
+      setNote(recNote, !canRecord ? "Turn the mic on to record."
         : s.record ? "Library songs save your voice and the music. YouTube songs save just the voice." : "");
     }
 
@@ -1110,7 +1254,8 @@
     t.update = (fresh) => {
       // Don't let a slow server echo yank the slider out from under a finger.
       const holding = performance.now() - t.volumeHeld < 1000;
-      t.d = holding ? { ...fresh, volume: t.d.volume, muted: t.d.muted, mic_volume: t.d.mic_volume, mics: t.d.mics } : fresh;
+      t.d = holding ? { ...fresh, volume: t.d.volume, muted: t.d.muted, mic_volume: t.d.mic_volume, mics: t.d.mics,
+        phone_volume: t.d.phone_volume, phone_pan: t.d.phone_pan } : fresh;
       t.at = performance.now();
       paint();
     };
@@ -1388,9 +1533,10 @@
   live(() => { refresh(); refreshRecordings(); }, {
     onopen: (ws) => { liveSock = ws; watchMeters(); refreshDisplays(); refreshWaiting(); },
     onmessage: (msg) => {
-      if (msg.type === "displays") refreshDisplays();
+      if (msg.type === "displays") { refreshDisplays(); refreshPhones(); }
+      else if (msg.type === "phones") refreshPhones(msg);
       else if (msg.type === "waiting") refreshWaiting();
-      else if (msg.type === "levels" && Array.isArray(msg.levels)) { const tile = tiles.get(msg.display); if (tile && tile.levels) tile.levels(msg.levels); }
+      else if (msg.type === "levels" && Array.isArray(msg.levels)) { const tile = tiles.get(msg.display); if (tile && tile.levels) tile.levels(msg.levels, msg.phone); }
     },
   });
 </script>

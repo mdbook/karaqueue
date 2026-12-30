@@ -42,3 +42,23 @@ Speakers work in Chrome, Edge and Firefox. On Firefox the screen shows its own s
 - **Song key.** Under Song key, move the playing song up or down by up to an octave (12 semitones), for a singer whose range sits above or below the original. It works for library songs and for YouTube songs that have downloaded. A YouTube song still playing from YouTube's own player can't change key (the host panel says so). The setting stays until you set it back to Original key, and recordings keep the song in its original key.
 - **Recordings.** Set `KARAQUEUE_RECORDINGS_DIR` and a Record switch shows up next to each screen's mic. While it's on, the screen records every performance (the voice with its effects, plus the music for songs from your library) and saves it to the server when the song ends or the host moves on. Each singer finds their takes under Your recordings on their phone and can save or delete them; the host sees everyone's. YouTube songs record the voice only, since the page can't hear YouTube's player. Takes under five seconds are skipped. Only the host turns recording on, each screen saves each song once, and only the song that just played. If the connection drops, keep the screen open: it tries again until the take is saved, for up to 15 minutes after the song ended. A room stops saving at `KARAQUEUE_RECORDINGS_ROOM_MB`, the whole server at `KARAQUEUE_RECORDINGS_MAX_GB`, and recordings never take the disk's last gigabyte. If the server has ffmpeg (the Docker image does), it tidies each take as it arrives so you can skip around in it.
 
+## Singing into a phone
+
+A singer can use their own phone as the mic, with nothing to install. It's off until you turn it on. A wired mic is still the better one: a phone runs a split second late, around 0.1 to 0.2 seconds, and hears the speakers more.
+
+1. The host opens **Screens & sound** and switches on **Let singers use their phone as a mic**. That's for this room only.
+2. Whoever is up now or next gets a **Use my phone as a mic** button on their room page. Under **Who can ask**, the host can open it to anyone in the room.
+3. The host gets a card with **Allow** and **Deny**. The host's own phone skips this.
+4. The singer's voice comes out of the screen the sound comes from, with that screen's reverb, echo and voice, and it ends up in recordings too.
+
+Good to know:
+
+- **One phone at a time.** When a second singer asks, the host can swap them in.
+- **It turns itself off when the song ends.** The host's yes stays good, so the next turn is one tap. The yes ends when the host turns the phone off, the singer stops, a new night starts, or the server restarts. A phone that's on when a new night starts stays on.
+- **The host stays in charge.** The live phone sits at the top of the host page on every tab, with mute and off. In the screen's settings it has its own meter, level and balance.
+- **Looking around is fine.** Going back to the queue keeps the mic on, with a small bar to mute it. **Show lyrics** puts the words on the same page.
+- **Locked phone, a call, or a dropped connection?** It gets back on by itself where the browser allows it, or with one tap. Nobody has to ask again.
+- **Same Wi-Fi works best.** The sound goes straight from the phone to the screen. When they can't reach each other it goes through the server, which is slower, and the phone says so if the voice runs late. Bluetooth speakers add a delay of their own. To find each other, the phone and that one screen see each other's network addresses. Other guests don't.
+- **It needs https.** Browsers only hand a page the mic over https or on `localhost`. See [Behind a reverse proxy](install.md#behind-a-reverse-proxy).
+
+To turn phone mics off for every room, set `KARAQUEUE_PHONE_MICS=off` or use **Phones as microphones** on the admin page. That wins over the rooms, and anyone singing into a phone goes off right away.

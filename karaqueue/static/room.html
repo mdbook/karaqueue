@@ -46,6 +46,11 @@
 
   <section id="turn" class="turn" aria-live="polite" hidden></section>
 
+  <section class="panel mic-card" id="mic-card" hidden>
+    <div class="head"><span class="mic-badge" id="mic-badge"></span><div><h3 id="mic-title"></h3><p id="mic-text"></p></div></div>
+    <button type="button" id="mic-start"></button>
+  </section>
+
   <section id="now-card">
     <h2>Now singing</h2>
     <div id="now"></div>
@@ -104,7 +109,17 @@
       <p class="tip">Turn your phone sideways for bigger words. Your screen stays on while this is open.</p></div>
   </section>
 </main>
+<section class="mic-view" id="mic-view" role="dialog" aria-modal="true" aria-label="Your phone as the mic" hidden>
+  <header class="top">
+    <button type="button" class="quiet icon" id="mic-back" aria-label="Back to the room"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 18l-6-6 6-6"/></svg></button>
+    <h2 id="mic-room"></h2>
+    <div class="roomcode"><span class="muted small">Room</span><span class="code" id="mic-code"></span></div>
+  </header>
+  <div class="mic-body" id="mic-body"></div>
+</section>
+<div class="mic-bar" id="mic-bar" role="group" aria-label="Your phone mic" hidden></div>
 <script src="/static/kq.js"></script>
+<script src="/static/kq-phone.js"></script>
 <script>
   const $ = (id) => document.getElementById(id);
   // A host who scans the join code can sign up too, without losing the host key.
@@ -218,6 +233,7 @@
     if (me) { renderTurn(state); renderMine(); $("my-song-count").textContent = me.songs.length; }
     renderMonitor(state);
     renderOrder(state);
+    renderMic();
     firstLoad = false;
     renderTakes();
   }
@@ -332,6 +348,7 @@
     if (wakeLock) wakeLock.onrelease = () => { wakeLock = null; };
   }
   function openMonitor() {
+    if (mic.live) { mic.lyrics = true; openMicView(); return; } // the mic's own page has them too
     $("monitor").hidden = false;
     document.body.classList.add("monitor-open");
     keepAwake();
@@ -344,14 +361,14 @@
     document.body.classList.remove("monitor-open");
     $("mon-stage").replaceChildren(); // stops the video
     monitorSong = null;
-    if (wakeLock) wakeLock.release().catch(() => {});
+    if (wakeLock && !mic.on) wakeLock.release().catch(() => {});
     const back = document.querySelector("#turn .lyrics-btn");
     if (back) back.focus();
   }
   $("mon-close").onclick = closeMonitor;
   $("monitor").addEventListener("keydown", (e) => { if (e.key === "Escape") closeMonitor(); });
   // The phone's screen lock drops the wake lock; ask again when the page comes back.
-  document.addEventListener("visibilitychange", () => { if (!document.hidden && !$("monitor").hidden) keepAwake(); });
+  document.addEventListener("visibilitychange", () => { if (!document.hidden && (mic.on || !$("monitor").hidden)) keepAwake(); });
 
   function renderMonitor(state) {
     if ($("monitor").hidden || !state) return;
@@ -385,20 +402,368 @@
     }
   }
   function setSync(text, ok) {
-    $("mon-sync").textContent = text;
-    $("mon-sync").classList.toggle("off", !ok);
+    for (const el of [$("mon-sync"), live$.sync]) {
+      el.textContent = text;
+      el.classList.toggle("off", !ok);
+    }
   }
   const clockText = (t) => Math.floor(t / 60) + ":" + String(Math.floor(t % 60)).padStart(2, "0");
   addEventListener("message", (e) => {
     const m = e.data;
-    if (e.origin !== location.origin || !m || m.kq !== "monitor" || monitorSong === null) return;
+    if (e.origin !== location.origin || !m || m.kq !== "monitor" || (monitorSong === null && !mic.lyrics)) return;
     const d = m.duration, t = m.time;
     $("mon-progress").style.transform = "scaleX(" + (d && t != null ? Math.min(1, t / d).toFixed(4) : 0) + ")";
-    $("mon-clock").textContent = d && t != null ? clockText(t) + " / " + clockText(d) : "";
+    $("mon-clock").textContent = live$.clock.textContent = d && t != null ? clockText(t) + " / " + clockText(d) : "";
     if (m.state === "idle") setSync("Getting the song ready", false);
     else if (m.inStep) setSync("In step with the TV", true);
     else setSync(m.heard ? "Catching up with the TV" : "Looking for the TV", false);
   });
+
+  // ---- Your phone as the room's mic. You ask, the host says yes, and your voice goes to the screen
+  // (kq-phone.js). It keeps going while you look around the room, so Back only closes its page. ----
+  const MIC = {
+    mic: "M12 3a3 3 0 0 0-3 3v6a3 3 0 0 0 6 0V6a3 3 0 0 0-3-3zM5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21",
+    off: "M12 3a3 3 0 0 0-3 3v6a3 3 0 0 0 6 0V6a3 3 0 0 0-3-3zM5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21M4 4l16 16",
+    speaker: "M4 9h4l5-4v14l-5-4H4zM16.5 8.5a5 5 0 0 1 0 7M19 6a8.5 8.5 0 0 1 0 12",
+    sun: "M12 4V2M12 22v-2M4 12H2M22 12h-2M5.6 5.6 4.2 4.2M19.8 19.8l-1.4-1.4M5.6 18.4l-1.4 1.4M19.8 4.2l-1.4 1.4M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8z",
+    queue: "M4 6h16M4 12h16M4 18h10",
+    alert: "M12 4 2.8 19.5h18.4zM12 10v4.5M12 17v.01",
+    lock: "M6 11h12v10H6zM8 11V7a4 4 0 0 1 8 0v4",
+    clock: "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM12 7v5l3 2",
+  };
+  // What went wrong: title, what's going on, and a button when the phone needs a tap. Every one of
+  // them gets back on without asking the host again.
+  const TROUBLE = {
+    tap: ["Your mic is paused", "A call, a locked phone or another app stopped it.", "Tap to get back on", "Get back on"],
+    taken: ["Another app has your mic", "Finish the call or close the app, then come back here.", "Try again", "Try again"],
+    blocked: ["The mic is blocked", "Your browser stopped letting this page use it. Allow the microphone in the site settings, then try again.", "Try again", "Try again"],
+    wifi: ["Connection dropped", "Getting you back on. Nothing to do, your spot is saved."],
+    screen: ["The screen closed", "You're back on as soon as it opens again."],
+  };
+  // on: the running mic (KQPhone.sender) or null. page: what the mic's page shows. live: what the server says.
+  const mic = { on: null, page: "", live: null, trouble: "", linked: false, slow: false, late: 0, far: false, lyrics: false, note: {}, viewed: false };
+  const meter = (n, cls = "") => h("div", { class: "meter " + cls, role: "meter", "aria-label": "Mic level", "aria-valuemin": 0, "aria-valuemax": 100, "aria-valuenow": 0 },
+    Array.from({ length: n }, () => h("i")));
+  const button = (label, onclick, cls = "") => h("button", { type: "button", class: cls || null, onclick }, label);
+  const big = (title, text) => h("div", {}, h("h3", { class: "big-h" }, title), h("p", { class: "muted" }, text));
+
+  async function startMic() {
+    if (mic.on) return openMicView();
+    const saved = keys.get(keySlot), host = hosting ? (keys.get(code) || {}).token : null;
+    if (!saved) return;
+    let on; // a callback from a mic that's been stopped means nothing anymore
+    const mine = (fn) => (...args) => { if (mic.on === on) { fn(...args); renderMic(); } };
+    on = KQPhone.sender({ code, token: saved.token, host, on: {
+      state: mine(heardMic),
+      link: mine((linked) => { mic.linked = linked; mic.slow = false; clearTimeout(slowTimer); if (!linked) slowTimer = setTimeout(() => { mic.slow = true; renderMic(); }, 6000); }),
+      trouble: mine((kind) => {
+        if (!kind && mic.trouble && mic.live) flash("Back on. You're live again.", "ok");
+        mic.trouble = kind;
+      }),
+      late: mine((ms, network) => { mic.late = ms; mic.far = network; }),
+    } });
+    mic.on = on;
+    Object.assign(mic, { live: null, trouble: "", linked: false, slow: false, late: 0 });
+    keepAwake();
+    if (mic.page === "explain") { mic.page = "opening"; renderMic(); }
+    try {
+      await on.open();
+    } catch (e) {
+      if (mic.on !== on) return;
+      micDone();
+      mic.page = "blocked";
+      mic.note = { missing: e.name !== "NotAllowedError" };
+      openMicView();
+    }
+    drawLevel();
+  }
+  let slowTimer = null;
+
+  function micDone() {
+    mic.on = mic.live = null;
+    mic.trouble = "";
+    mic.lyrics = false;
+    clearTimeout(slowTimer);
+    if (wakeLock && $("monitor").hidden) wakeLock.release().catch(() => {});
+  }
+
+  function heardMic(msg) {
+    if (msg.state === "asking") { mic.page = "waiting"; mic.live = null; if (!mic.viewed) openMicView(); return; }
+    if (msg.state === "live") {
+      const first = !mic.live;
+      mic.live = msg;
+      mic.page = "live";
+      // They may be looking at the queue when the host says yes. Tell them, and leave them there.
+      if (first && !mic.viewed && mic.asked) flash("The host said yes. You're on the mic.", "ok");
+      if (first && !mic.asked) { openMicView(); if (hosting) flash("You're the host, so your phone went straight on.", "ok"); }
+      if (first && navigator.vibrate) navigator.vibrate(70);
+      return;
+    }
+    micDone(); // wrapped, kicked, denied, busy, moved or off
+    mic.page = msg.state;
+    mic.note = msg;
+    refresh();
+    if (!mic.viewed) flash({ wrapped: "Your song's over, so your mic is off.", kicked: "The host turned your phone mic off.", denied: "The host is keeping the room mic for now.",
+      busy: msg.by + "'s phone is the mic right now.", moved: "Your mic moved to another phone." }[msg.state] || msg.detail);
+  }
+
+  function stopMic(asking) {
+    const on = mic.on;
+    micDone();
+    if (on) asking ? on.cancel() : on.stop();
+    closeMicView();
+    if (!asking) flash("Your phone is off the mic. Thanks, star.", "ok");
+    refresh();
+  }
+
+  // The mic's page sits one step above the room in the browser's history, so the phone's own Back
+  // button lands on the queue with the mic still on.
+  function openMicView() {
+    if (!mic.viewed) {
+      mic.viewed = true;
+      history.pushState({ mic: true }, "");
+      $("mic-view").hidden = false;
+      document.body.classList.add("monitor-open");
+      document.querySelector("main").inert = true;
+      $("mic-back").focus({ preventScroll: true });
+    }
+    renderMic();
+  }
+  function leaveMicView() {
+    if (!mic.viewed) return;
+    mic.viewed = mic.lyrics = false;
+    $("mic-view").hidden = true;
+    document.body.classList.remove("monitor-open");
+    document.querySelector("main").inert = false;
+    if (mic.page === "opening") { // left while the browser was still asking about the microphone
+      const on = mic.on;
+      micDone();
+      if (on) on.cancel();
+    }
+    if (!mic.on) mic.page = "";
+    renderMic();
+    const back = $("mic-bar").hidden ? $("mic-start") : $("mic-bar").querySelector("button");
+    if (back) back.focus({ preventScroll: true });
+  }
+  function closeMicView() {
+    if (!mic.viewed) return;
+    leaveMicView();
+    if (history.state && history.state.mic) history.back();
+  }
+  addEventListener("popstate", (e) => {
+    if (!(e.state && e.state.mic)) leaveMicView();
+    else if (mic.on && !mic.viewed) { // Forward again
+      history.replaceState(null, "");
+      openMicView();
+    }
+  });
+  if (history.state && history.state.mic) history.replaceState(null, ""); // a reload stops the mic, so start from the room
+  $("mic-back").onclick = closeMicView;
+  $("mic-view").addEventListener("keydown", (e) => { if (e.key === "Escape") closeMicView(); });
+
+  // The live page is built once and then only updated, so the lyrics keep playing in it.
+  const live$ = { pill: h("span", { class: "pill" }), warn: h("div", { class: "net-warn", role: "status", hidden: true }), meter: meter(24), lvl: h("span", {}, "0%"),
+    who: h("span"), pic: h("div", { class: "pic" }), sync: h("span", { class: "sync off" }), clock: h("span"), muteText: h("span"), muteIcon: h("span", { class: "mute-icon" }) };
+  live$.mute = h("button", { type: "button", class: "mute-btn", onclick: () => muteMic() }, live$.muteIcon, live$.muteText);
+  live$.top = h("div", { class: "live-top" }, live$.pill);
+  live$.lyrics = h("section", { class: "lyr-pic", "aria-label": "Lyrics" }, live$.pic, h("div", { class: "cap" }, live$.sync, live$.clock));
+  live$.row = h("div", { class: "meter-row" }, live$.who, live$.lvl);
+  live$.lyricsBtn = button("", () => { mic.lyrics = !mic.lyrics; renderMic(); }, "ghost");
+  live$.stop = button("Stop using my phone", () => stopMic(), "quiet");
+  live$.good = [live$.top, live$.warn, live$.lyrics, h("div", { class: "mute-space" }, live$.mute), h("section", {}, live$.meter, live$.row),
+    h("div", { class: "duo" }, live$.lyricsBtn, button("See the queue", closeMicView, "ghost")), live$.stop];
+  live$.oops = h("div", { class: "oops", role: "alert" });
+  live$.queue = h("button", { type: "button", class: "ghost", onclick: closeMicView }, icon(MIC.queue), "See the queue");
+  live$.all = [...live$.good, live$.oops, live$.queue];
+
+  function muteMic() {
+    if (!mic.live) return;
+    mic.live = { ...mic.live, muted: !mic.live.muted };
+    mic.on.mute(mic.live.muted);
+    renderMic();
+  }
+
+  // One warning at a time: a measured delay beats a guess from the network.
+  function micWarning() {
+    const cellular = navigator.connection && navigator.connection.type === "cellular";
+    const elsewhere = !cellular && me && me.same_network === false && !(mic.on && mic.on.direct);
+    if (mic.late) {
+      return { bad: true, icon: MIC.clock, title: "Your voice is running late, about " + (mic.late / 1000).toFixed(1) + " s.",
+        text: !mic.far ? "Bluetooth speakers can do that. Wired ones are quicker." : cellular || elsewhere ? "Getting on the host's Wi-Fi helps." : "Moving closer to the Wi-Fi helps." };
+    }
+    if (mic.live && !mic.linked && mic.slow) return { icon: MIC.alert, title: "Still connecting.", text: "The screen may need one tap or click before it plays sound." };
+    if (cellular) return { icon: MIC.alert, title: "You're on mobile data.", text: "Performance may suffer." };
+    if (elsewhere) return { icon: MIC.alert, title: "You're not on the same network as the host.", text: "Performance may suffer." };
+    return null;
+  }
+  function paintWarning(el) {
+    const w = micWarning(), sig = w ? w.title + w.text : "";
+    el.hidden = !w;
+    el.className = "net-warn" + (w && w.bad ? " bad" : "");
+    if (!w || el.dataset.sig === sig) return;
+    el.dataset.sig = sig;
+    el.replaceChildren(icon(w.icon), h("div", {}, h("strong", {}, w.title), " " + w.text));
+  }
+
+  const MIC_PAGES = {
+    explain: () => {
+      const warn = h("div", { class: "net-warn", role: "status" });
+      paintWarning(warn);
+      const step = (d, title, text) => h("li", {}, h("span", { class: "ic" }, icon(d)), h("div", {}, h("strong", {}, title), h("span", {}, text)));
+      return [big("Your phone is the mic.", "Three things and you're on."),
+        h("ol", { class: "steps" },
+          step(MIC.mic, "Say yes to the microphone", "Your browser asks next. We only use it while you're the mic."),
+          step(MIC.speaker, "Hold it close, away from the speakers", "Pointing it at the speakers makes that squeal nobody likes."),
+          step(MIC.sun, "Keep this page open and the screen on", "If your phone locks or you switch apps, the mic stops.")),
+        warn,
+        h("div", { class: "callout" }, h("strong", {}, "Heads up:"), " your voice reaches the speakers a split second late, around 0.1 to 0.2 s. Fine for a party. A wired mic is tighter."),
+        h("div", { class: "stack" }, h("button", { type: "button", onclick: act(startMic), disabled: mic.page === "opening" }, icon(MIC.mic), mic.page === "opening" ? "Turning it on…" : "Turn on my mic"),
+          button("Not now", closeMicView, "ghost"))];
+    },
+    opening: () => MIC_PAGES.explain(),
+    blocked: () => [mic.note.missing
+      ? big("No mic to use.", "This phone didn't give us a microphone. Close other apps that use it, then try again.")
+      : big("The mic is blocked.", "Your browser said no, so the host can't hear you yet."),
+      mic.note.missing ? null : h("div", { class: "callout" }, h("strong", {}, "To fix it:"), " tap the ", h("strong", {}, "aA"), " or lock icon in the address bar, set Microphone to Allow, then try again."),
+      h("div", { class: "stack" }, button("Try again", act(startMic)), button("Back to the room", closeMicView, "ghost"))],
+    waiting: () => [h("div", { class: "center" }, h("div", { class: "wait-dots", "aria-hidden": "true" }, h("i"), h("i"), h("i")),
+        h("h3", { class: "big-h" }, "Asking the host"), h("p", { class: "muted" }, "They'll see your request on their screen. Hang tight.")),
+      h("section", { class: "panel" }, h("h3", {}, "Mic check"), h("p", { class: "small muted" }, "Say something. The bar should move. Nobody hears this yet."),
+        meter(24), h("div", { class: "meter-row" }, h("span", {}, "Quiet"), h("span", {}, "Loud"))),
+      button("Cancel request", () => stopMic(true), "ghost")],
+    wrapped: () => [big("That's a wrap. Nice one" + (me ? ", " + me.name : "") + "!", "Your song's over, so your mic is off. Next turn, you're back on with one tap."), button("Back to the queue", closeMicView)],
+    denied: () => [big("Not this time.", "The host is keeping the room mic for now. You can still sing with it."), button("Back to the room", closeMicView)],
+    kicked: () => [big("Your phone is off the mic.", "The host turned it off. If that was a mistake, ask again."),
+      h("div", { class: "stack" }, button("Ask again", act(startMic)), button("Back to the room", closeMicView, "ghost"))],
+    busy: () => [big(mic.note.by + "'s phone is the mic.", "One phone mic per room for now. When they're done, ask again."),
+      h("div", { class: "callout" }, "Or grab the room mic. The host can also switch the phone mic to you."), button("Back to the room", closeMicView)],
+    moved: () => [big("Your mic moved.", "You turned it on from another phone, so this one stopped."), button("Back to the room", closeMicView)],
+    off: () => [big("The phone mic is off.", mic.note.detail || "Phone mics got turned off for this room."), button("Back to the room", closeMicView)],
+    live: () => live$.all,
+  };
+
+  let shownMic = "", shownPic = "";
+  function renderMic() {
+    const on = !!mic.on && (mic.page === "waiting" || !!mic.live), page = mic.page;
+    renderMicCard();
+    renderMicBar(on && !mic.viewed);
+    $("mic-room").textContent = $("room-name").textContent;
+    $("mic-code").textContent = $("room-code").textContent;
+    if (page !== shownMic) {
+      shownMic = page;
+      $("mic-body").replaceChildren(...(MIC_PAGES[page] ? MIC_PAGES[page]() : []).filter(Boolean));
+      $("mic-body").scrollTop = 0;
+    }
+    if (page === "live" && mic.live) paintLive();
+    else paintLyrics(false);
+  }
+
+  function paintLive() {
+    const oops = TROUBLE[mic.trouble], muted = mic.live.muted, lyrics = mic.lyrics && !oops;
+    $("mic-view").classList.toggle("with-lyrics", lyrics);
+    live$.good.forEach((el) => { el.hidden = !!oops; });
+    live$.oops.hidden = live$.queue.hidden = !oops;
+    if (oops && live$.oops.dataset.kind !== mic.trouble) {
+      live$.oops.replaceChildren(...[h("strong", {}, oops[0]), h("p", {}, oops[1]), oops[2] ? button(oops[2], () => mic.on.retry()) : null].filter(Boolean));
+    }
+    live$.oops.dataset.kind = mic.trouble;
+    paintLyrics(lyrics);
+    if (oops) return;
+    paintWarning(live$.warn);
+    live$.top.hidden = live$.row.hidden = live$.stop.hidden = lyrics;
+    live$.lyrics.hidden = !lyrics;
+    live$.pill.className = "pill" + (muted ? " warn" : mic.linked ? " live" : "");
+    live$.pill.replaceChildren(...muted ? [icon(MIC.off), "Muted"] : mic.linked ? [h("span", { class: "dot" }), "Live on " + mic.live.screen] : ["Connecting to " + mic.live.screen + "…"]);
+    live$.mute.classList.toggle("bar", lyrics);
+    live$.mute.setAttribute("aria-pressed", String(!!muted));
+    live$.muteIcon.replaceChildren(icon(muted ? MIC.off : MIC.mic));
+    live$.muteText.textContent = muted ? "Tap to unmute" : "Tap to mute";
+    live$.who.textContent = muted ? "Nobody can hear you" : "Singing as " + (me ? me.name : "you");
+    live$.lyricsBtn.textContent = lyrics ? "Hide lyrics" : "Show lyrics";
+    live$.lyricsBtn.setAttribute("aria-pressed", String(lyrics));
+  }
+
+  // The song's picture, muted and in step with the TV: the same view as "Show lyrics on my phone".
+  function paintLyrics(on) {
+    const np = lastState && lastState.now_playing;
+    const want = !on ? "" : me && np && np.singer === me.name ? "song" : "wait";
+    if (want === shownPic) return;
+    shownPic = want;
+    if (want === "song") live$.pic.replaceChildren(h("iframe", { class: "video", src: "/r/" + code + "/screen?monitor=1", title: "Lyrics", allow: "autoplay" }));
+    else live$.pic.replaceChildren(...want ? [h("strong", {}, "Lyrics will appear here"), h("span", {}, "As soon as your song starts.")] : []);
+    if (want) { live$.clock.textContent = ""; setSync(want === "song" ? "Getting the song ready" : "Waiting for your song", false); }
+  }
+
+  function renderMicCard() {
+    const state = lastState, on = state && me && state.phone_mics && state.options.phone_mic && !mic.on;
+    $("mic-card").hidden = !on;
+    if (!on) return;
+    const works = window.isSecureContext && navigator.mediaDevices && window.AudioContext && window.AudioWorkletNode;
+    const mood = describeTurn(state).mood, turn = hosting || state.options.phone_mic_who === "anyone" || mood === "up" || mood === "sing";
+    const ready = works && turn, again = me.phone_mic;
+    $("mic-badge").replaceChildren(icon(ready ? MIC.mic : MIC.lock));
+    $("mic-badge").classList.toggle("locked", !ready);
+    $("mic-title").textContent = ready ? "Sing into your phone" : "Phone mic";
+    $("mic-text").textContent = !works ? "This browser can't share its mic with the room. It needs a recent browser and an https link."
+      : !turn ? "You can use your phone as the mic when you're up next."
+      : again ? "The host already said yes. Hop back on whenever."
+      : hosting ? "Your voice plays on the room's speakers." : "Your voice plays on the room's speakers. The host says yes first.";
+    $("mic-start").disabled = !ready;
+    $("mic-start").className = ready ? "" : "ghost";
+    $("mic-start").replaceChildren(icon(MIC.mic), ready && again ? "Get back on the mic" : "Use my phone as a mic");
+  }
+  $("mic-start").onclick = act(async () => {
+    mic.asked = !(me && me.phone_mic) && !hosting;
+    if (me && me.phone_mic) return startMic();
+    mic.page = "explain";
+    openMicView();
+  });
+
+  // The mic follows you around the room in a small bar, like a music player.
+  const barMeter = meter(16);
+  let shownBar = "";
+  function renderMicBar(on) {
+    $("mic-bar").hidden = !on;
+    document.body.classList.toggle("has-mic-bar", on);
+    const oops = mic.live && TROUBLE[mic.trouble], muted = mic.live && mic.live.muted;
+    const sig = !on ? "" : [mic.page, mic.trouble, muted].join();
+    if (sig === shownBar) return;
+    shownBar = sig;
+    if (!on) return;
+    const [d, title, under] = !mic.live ? [MIC.clock, "Asking the host", h("small", {}, "Look around, your spot is saved")]
+      : oops ? [MIC.off, oops[0], null] : muted ? [MIC.off, "You're muted", h("small", {}, "Nobody can hear you")] : [MIC.mic, "You're on the mic", barMeter];
+    $("mic-bar").classList.toggle("off", !!(oops || muted));
+    $("mic-bar").replaceChildren(...[h("button", { type: "button", class: "open", onclick: openMicView },
+        h("span", { class: "mic-badge" }, icon(d)), h("span", { class: "txt" }, h("span", {}, title), under)),
+      !mic.live ? null : oops ? (oops[3] ? button(oops[3], () => mic.on.retry(), "small") : null)
+        : h("button", { type: "button", class: "icon", onclick: muteMic, "aria-label": (muted ? "Unmute" : "Mute") + " my mic" }, icon(muted ? MIC.mic : MIC.off))].filter(Boolean));
+  }
+
+  // One loop moves every level on the page while the mic is open.
+  const heard = new Float32Array(1024);
+  let drawing = false, level = 0;
+  function drawLevel() {
+    if (drawing) return;
+    drawing = true;
+    const draw = () => {
+      const analyser = mic.on && mic.on.analyser;
+      if (!analyser) { drawing = false; return; }
+      analyser.getFloatTimeDomainData(heard);
+      const loud = Math.sqrt(heard.reduce((sum, x) => sum + x * x, 0) / heard.length);
+      const now = mic.live && mic.live.muted ? 0 : Math.max(0, Math.min(1, (20 * Math.log10(loud + 1e-6) + 54) / 48));
+      level = Math.max(now, level - 0.03); // falls back slowly, like a real meter
+      const percent = Math.round(level * 100);
+      document.querySelectorAll(".meter").forEach((m) => {
+        const n = m.children.length, lit = Math.round(level * n);
+        if (m.lit !== lit) { m.lit = lit; [...m.children].forEach((bar, i) => { bar.className = i >= lit ? "" : i >= n * 0.85 ? "on hot" : i >= n * 0.6 ? "on mid" : "on"; }); }
+        m.setAttribute("aria-valuenow", percent);
+      });
+      live$.lvl.textContent = percent + "%";
+      live$.mute.style.setProperty("--glow", (level * 0.9).toFixed(2));
+      requestAnimationFrame(draw);
+    };
+    draw();
+  }
 
   function renderMine() {
     const rows = me.songs.map((song, i) => {

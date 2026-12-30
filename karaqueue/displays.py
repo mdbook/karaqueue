@@ -18,6 +18,7 @@ from typing import Callable, Dict, Optional, Set
 
 from fastapi import WebSocket
 
+from .phonemic import PhoneMics
 from .store import Error, NoRoom, Store
 
 LAYOUTS = ("split", "video", "queue", "splash", "confidence")
@@ -30,7 +31,7 @@ VOICES = ("normal", "chipmunk")
 KEY_RANGE = 12  # semitones the song can be moved up or down
 DEFAULTS = {"name": "Screen", "layout": "split", "volume": 100, "muted": False, "sink": "",
             "mic": False, "mic_volume": 80, "reverb": 25, "echo": 0, "key": 0, "voice": "normal", "mics": [],
-            "record": False}
+            "phone_volume": 60, "phone_pan": 0, "record": False}
 MAX_DISPLAYS = 12
 MAX_WAITING = 12  # screens waiting for the host at once, per room
 WAIT_SECONDS = 600  # a screen the host hasn't answered by then gives up its place and asks again
@@ -59,7 +60,8 @@ def settings(raw: dict, current: Optional[dict] = None) -> dict:
         if raw["layout"] not in LAYOUTS:
             raise Error("Unknown layout. Pick one of: " + ", ".join(LAYOUTS))
         out["layout"] = raw["layout"]
-    for key, label in (("volume", "Volume"), ("mic_volume", "Mic volume"), ("reverb", "Reverb"), ("echo", "Echo")):
+    for key, label in (("volume", "Volume"), ("mic_volume", "Mic volume"), ("reverb", "Reverb"), ("echo", "Echo"),
+                       ("phone_volume", "Phone mic level")):
         if raw.get(key) is not None:
             try:
                 out[key] = max(0, min(100, int(raw[key])))
@@ -70,6 +72,11 @@ def settings(raw: dict, current: Optional[dict] = None) -> dict:
             out["key"] = max(-KEY_RANGE, min(KEY_RANGE, int(raw["key"])))
         except (TypeError, ValueError):
             raise Error(f"Key must be a whole number from -{KEY_RANGE} to {KEY_RANGE}")
+    if raw.get("phone_pan") is not None:
+        try:
+            out["phone_pan"] = max(-100, min(100, int(raw["phone_pan"])))
+        except (TypeError, ValueError):
+            raise Error("Phone mic balance must be a number from -100 to 100")
     for key in ("muted", "mic", "record"):
         if raw.get(key) is not None:
             out[key] = bool(raw[key])
@@ -143,6 +150,7 @@ class Hub:
         # room code -> host sockets showing mic meters. Screens send levels only while there's one.
         self.watchers: Dict[str, Set[WebSocket]] = {}
         self.monitors: Dict[str, Set[WebSocket]] = {}  # singers' phones showing the lyrics, by room
+        self.phones = PhoneMics(store, self, _try_send)
 
     async def send(self, code: str, message: dict) -> None:
         # All at once, so one slow phone doesn't hold up everyone else's update.
@@ -154,6 +162,7 @@ class Hub:
                 sockets.discard(ws)
 
     async def notify(self, code: str) -> None:
+        await self.phones.check(code)
         await self.send(code, {"type": "update"})
 
     def connect(self, code: str, ws: WebSocket) -> bool:
@@ -169,6 +178,7 @@ class Hub:
         if ws in self.watchers.get(code, set()):
             await self._watch(code, ws, False)
         self.monitors.get(code, set()).discard(ws)
+        await self.phones.disconnect(code, ws)
         room = self.displays.get(code, {})
         leader = self.leader(code)
         for display_id, display in list(room.items()):
@@ -179,6 +189,7 @@ class Hub:
             await self.send_sound(code)
         if self._unwait(code, ws):
             await self.send(code, {"type": "waiting"})
+        await self.phones.check(code)
 
     def _unwait(self, code: str, ws: WebSocket) -> bool:
         waiting = self.waiting.get(code, {})
@@ -264,6 +275,7 @@ class Hub:
         if leader != self.leader(code):
             await self.send_sound(code, skip=ws)
         await self.send(code, {"type": "displays"})
+        await self.phones.check(code)
 
     def waiting_list(self, code: str) -> list:
         since = time.monotonic() - WAIT_SECONDS
@@ -293,6 +305,7 @@ class Hub:
         await self.send(code, {"type": "displays"})
         if leader != self.leader(code):
             await self.send_sound(code)
+        await self.phones.check(code)
 
     async def sign_out_hosts(self, code: str) -> None:
         """The host key changed: nothing let in with the old one stays. Mic levels stop until a host
@@ -307,6 +320,7 @@ class Hub:
             await _try_send(display["ws"], {"type": "hello-again"})
         if gone:
             await self.send(code, {"type": "displays"})
+            await self.phones.check(code)
         if leader != self.leader(code):
             await self.send_sound(code)
 
@@ -339,16 +353,21 @@ class Hub:
         for display in list(self.displays.get(code.upper(), {}).values()):
             if display["ws"] is not skip:
                 await _try_send(display["ws"], {"type": "sound", "display": sound, "leader": leader})
+        await self.phones.check(code)
 
     async def receive(self, code: str, ws: WebSocket, message: dict, address: str = "",
-                      may_wait: Callable[[], bool] = lambda: True, per_address: int = 4) -> None:
-        """Handle a message a screen sent about itself. Anything malformed is ignored. `address`
-        is where it came from, `may_wait` says whether that address may ask to join again, and
-        `per_address` is how many screens from one address can wait at once."""
+                      may_wait: Callable[[], bool] = lambda: True, per_address: int = 4,
+                      may_ask: Callable[[], bool] = lambda: True) -> None:
+        """Handle a message a screen sent about itself, or a phone about being the mic. Anything
+        malformed is ignored. `address` is where it came from, `may_wait` says whether that address
+        may ask to join again (`may_ask`: ask for the phone mic), and `per_address` is how many
+        screens from one address can wait at once."""
         code = code.upper()
         kind = message.get("type")
         room = self.displays.setdefault(code, {})
-        if kind == "hello":
+        if isinstance(kind, str) and (kind == "mic" or kind.startswith(("mic-", "phone-"))):
+            await self.phones.receive(code, ws, message, may_ask)
+        elif kind == "hello":
             await self._hello(code, ws, message, address, may_wait, per_address)
         elif kind == "outputs":
             for display in room.values():
@@ -396,6 +415,9 @@ class Hub:
             if sender is None or levels is None:
                 return
             out = {"type": "levels", "display": sender, "levels": levels}
+            phone = _levels([message.get("phone")])
+            if phone and phone[0]:
+                out["phone"] = phone[0]
             for watcher in list(self.watchers.get(code, ())):
                 if not await _try_send(watcher, out):
                     self.watchers.get(code, set()).discard(watcher)

@@ -92,6 +92,8 @@ For guests outside your network, use https and set `KARAQUEUE_PUBLIC_URL`, see [
 
 **Any browser is a screen.** A smart TV, a laptop on a projector, an old tablet at the bar. Each one can show the video, the line-up, a giant join code, or a singer monitor, and the host controls them all from one panel: layout, volume, which speakers, up to four mics with their own levels, live meters, boost and balance, reverb, echo, a chipmunk voice, and recording. Cast to a Chromecast or throw one onto a second monitor straight from the panel.
 
+**Short a mic? Use a phone.** Switch it on for your room and whoever's up can sing into their own phone. You say yes, their voice comes out of the TV with your reverb and echo, and it turns itself off when the song ends. A wired mic is still quicker, so keep it as the main one. See [Singing into a phone](docs/screens.md#singing-into-a-phone).
+
 ![The Queue layout on a TV](docs/screenshots/tv-queue.png)
 
 **Your songs, or YouTube's.** Point it at a folder of karaoke files (MP4, MP3+CDG, even old AVIs) and guests search it from their phone. Songs play from your server, so there are no ads and no buffering. Turn on yt-dlp and every YouTube request is downloaded before its turn comes up, and the keepers can be saved into the library for good.

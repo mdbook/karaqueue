@@ -14,6 +14,7 @@ LIMITS = {
     "join": (60, 600),     # joining a room as a singer
     "search": (60, 60),    # YouTube searches
     "pair": (20, 600),     # a screen asking the host to let it in
+    "mic": (60, 600),      # a singer asking to use their phone as the mic
     "account": (30, 3600),  # making a guest account
     "link": (60, 600),     # "this is me" codes to sign another phone in
 }  # wrong passwords have their own fixed caps, in guards.Logins

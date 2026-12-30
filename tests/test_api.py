@@ -133,7 +133,7 @@ def test_screens_show_up_for_the_host_and_take_commands():
         [screen] = client.get(f"/api/rooms/{code}/displays", headers=host).json()
         assert screen == {"id": "tv-1234abcd", "name": "Bar TV", "layout": "video", "volume": 100,
                           "muted": False, "sink": "", "mic": False, "mic_volume": 80, "reverb": 25, "echo": 0, "key": 0, "voice": "normal",
-                          "mics": [], "record": False,
+                          "mics": [], "phone_volume": 60, "phone_pan": 0, "record": False,
                           "state": "playing", "mic_state": "on", "recording": True, "time": 12.3, "duration": None,
                           "reason": "", "audio": "unsupported", "picker": False, "outputs": [], "inputs": [], "panel": False}
         # A song that won't play says why, for the host's panel.

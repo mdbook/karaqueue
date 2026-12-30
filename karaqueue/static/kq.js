@@ -55,7 +55,8 @@ async function api(method, path, body) {
 
 // Calls `refresh` now and whenever the server says the room changed. Reconnects if the socket drops.
 // Options: `types` lists which message types trigger a refresh (default just "update"),
-// `onopen(ws)` runs on every (re)connect, `onmessage(msg, ws)` sees every message.
+// `onopen(ws)` runs on every (re)connect, `onmessage(msg, ws)` sees every message, `ondata(buffer)`
+// gets a phone's sound when it comes through the server.
 function live(refresh, opts = {}) {
   const types = opts.types || ["update"];
   let wait = 500, opened = 0, sock = null, retry = null, gone = false, turnedAway = false;
@@ -66,6 +67,7 @@ function live(refresh, opts = {}) {
   const connect = () => {
     clearTimeout(retry);
     const ws = sock = new WebSocket((location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/ws/" + code);
+    if (opts.ondata) ws.binaryType = "arraybuffer";
     ws.onopen = () => {
       status(true);
       opened = Date.now();
@@ -77,6 +79,7 @@ function live(refresh, opts = {}) {
       refresh();
     };
     ws.onmessage = (e) => {
+      if (typeof e.data !== "string") return opts.ondata && opts.ondata(e.data);
       let msg = {};
       try { msg = JSON.parse(e.data); } catch (_) { return; }
       if (types.includes(msg.type)) refresh(msg);
