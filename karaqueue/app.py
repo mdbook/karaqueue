@@ -29,7 +29,7 @@ from pydantic import BaseModel, Field
 
 from . import youtube
 from .displays import Hub
-from .downloads import Downloads, Saver, readable
+from .downloads import Downloads, Saver, find_ytdlp, readable
 from .downloads import search as ytdlp_search
 from .guards import Logins, Protect
 from .limits import SOCKETS, Limiter
@@ -338,11 +338,14 @@ def create_app(store: Optional[Store] = None) -> FastAPI:
         lib = library()
         return lib.root / "YouTube" if lib else None
 
+    def ytdlp() -> str:
+        return find_ytdlp(cfg.get("ytdlp"))
+
     def saver() -> Optional[Saver]:
         """Saving YouTube songs into the library, if there's a folder for them and yt-dlp is installed."""
-        if save_folder() is None or not shutil.which(cfg.get("ytdlp")):
+        if save_folder() is None or not shutil.which(ytdlp()):
             return None
-        return cached("saver", (cfg.get("ytdlp"), cfg.get("ytdlp_format"), FREE_DISK_FLOOR,
+        return cached("saver", (ytdlp(), cfg.get("ytdlp_format"), FREE_DISK_FLOOR,
                                 cfg.get("save_max_mb") * 1024 ** 2), Saver)
 
     def can_save() -> bool:
@@ -350,7 +353,7 @@ def create_app(store: Optional[Store] = None) -> FastAPI:
         return saver() is not None and writable(save_folder())
 
     def downloads() -> Optional[Downloads]:
-        return cached("downloads", (cfg.get("downloads_dir"), cfg.get("ytdlp"), cfg.get("ytdlp_format"),
+        return cached("downloads", (cfg.get("downloads_dir"), ytdlp(), cfg.get("ytdlp_format"),
                                     int(cfg.get("downloads_max_gb") * 1024 ** 3),
                                     cfg.get("downloads_song_mb") * 1024 ** 2, FREE_DISK_FLOOR), Downloads)
 
@@ -511,7 +514,7 @@ def create_app(store: Optional[Store] = None) -> FastAPI:
         if cfg.get("youtube_api_key"):
             return remembered_search("api", q, lambda q: youtube.search(cfg.get("youtube_api_key"), q))
         if downloads() or saver():
-            return remembered_search("yt-dlp", q, lambda q: ytdlp_search(cfg.get("ytdlp"), q))
+            return remembered_search("yt-dlp", q, lambda q: ytdlp_search(ytdlp(), q))
         raise Error("Search isn't set up on this server. Paste a YouTube link instead.", 404)
 
     @app.get("/api/rooms/{code}/search")

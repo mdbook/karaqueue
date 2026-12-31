@@ -54,7 +54,7 @@ A singer can use their own phone as the mic, with nothing to install. It's off u
 Good to know:
 
 - **One phone at a time.** When a second singer asks, the host can swap them in.
-- **It turns itself off when the song ends,** or when the singer is no longer up next. The host's yes stays good, so the next turn is one tap. The yes ends when the host turns the phone off, the singer stops, a new night starts, or the server restarts. A phone that's on when a new night starts stays on.
+- **It turns itself off when the song ends,** or when the singer is no longer up next. The host's yes stays good, so the next turn is one tap. The yes ends when the host turns the phone off, the singer stops, another singer's phone takes over, a new night starts, or the server restarts. A phone that's on when a new night starts stays on.
 - **The host stays in charge.** The live phone sits at the top of the host page on every tab, with mute and off. In the screen's settings it has its own meter, level and balance.
 - **Looking around is fine.** Going back to the queue keeps the mic on, with a small bar to mute it. **Show lyrics** puts the words on the same page.
 - **Locked phone, a call, or a dropped connection?** It gets back on by itself where the browser allows it, or with one tap. Nobody has to ask again.

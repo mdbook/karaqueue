@@ -30,7 +30,7 @@ Drop the `-v /path/to/karaoke...` and `KARAQUEUE_MEDIA_DIR` lines if you don't h
 
 ## Python
 
-You need Git and Python 3.9 or newer with venv support. Install [ffmpeg](https://ffmpeg.org) for converting library files and tidying recordings. For YouTube downloads you also need yt-dlp with a JavaScript runtime; Docker includes both tools.
+You need Git and Python 3.9 or newer with venv support. Install [ffmpeg](https://ffmpeg.org) for converting library files and tidying recordings. YouTube downloads need Python 3.11 or newer, since current yt-dlp does, plus yt-dlp with a JavaScript runtime. If `python3 --version` says something older, use a newer one below, like `python3.12 -m venv .venv`. Docker includes all of this.
 
 Get the source and install it in a virtual environment:
 
@@ -41,7 +41,14 @@ python3 -m venv .venv
 .venv/bin/pip install .
 ```
 
-For YouTube downloads, also run `.venv/bin/pip install "yt-dlp[default,deno]"`. See [Your songs](library.md).
+For YouTube downloads, also run `.venv/bin/pip install "yt-dlp[default,deno]"`. KaraQueue finds it there without activating the environment.
+
+The song library and YouTube downloads are off until you give each a folder. Set the ones you want (see [Your songs](library.md)):
+
+```bash
+export KARAQUEUE_MEDIA_DIR=/path/to/karaoke
+export KARAQUEUE_DOWNLOADS_DIR="$HOME/karaqueue-downloads"
+```
 
 Start the server, then follow [The first time](#the-first-time) to pick an admin password:
 
@@ -103,7 +110,7 @@ KaraQueue doesn't get certificates itself; Caddy does it for you, for free, and 
    }
    ```
 
-3. Forward ports 80 and 443 on your router to this machine, by hand (Caddy needs both to get its certificate). Leave KaraQueue's Open the port on the router off: it forwards to KaraQueue itself, which would skip Caddy.
+3. Forward port 443 on your router to this machine. That's enough for Caddy to get its certificate; port 80 only adds the redirect from `http://`. To have KaraQueue ask the router for it, start the server with `KARAQUEUE_FORWARD_TO_PORT=443`, then on the admin page set Port on the router to `443` and turn on Open the port on the router. Without `KARAQUEUE_FORWARD_TO_PORT` that forward leads to KaraQueue itself and skips Caddy.
 4. Set Public address on the admin page to `https://myparty.duckdns.org`, and `KARAQUEUE_TRUSTED_PROXIES=127.0.0.1` (the default) already trusts Caddy on the same machine.
 
 ## Backups
@@ -133,4 +140,4 @@ One thing that might surprise you coming from version 1: new rooms need a host a
 
 ## Updating
 
-With Compose: `git pull && docker compose up -d --build`. YouTube breaks old yt-dlp versions every so often, so if downloads stop working, update. The image's yt-dlp is pinned in `requirements.lock`, so rebuilding without the `git pull` gets you the same one. With Python, `pip install -U yt-dlp`. Database changes happen by themselves when the new version starts.
+With Compose: `git pull && docker compose up -d --build`. YouTube breaks old yt-dlp versions every so often, so if downloads stop working, update. The image's yt-dlp is pinned in `requirements.lock`, so rebuilding without the `git pull` gets you the same one. With Python: `git pull && .venv/bin/pip install .`, then restart the server; for yt-dlp alone, `.venv/bin/pip install -U "yt-dlp[default,deno]"`. Database changes happen by themselves when the new version starts.

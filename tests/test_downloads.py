@@ -8,7 +8,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from karaqueue.app import create_app
-from karaqueue.downloads import QUEUE, Downloads, Saver, file_stem
+from karaqueue.downloads import QUEUE, Downloads, Saver, file_stem, find_ytdlp, search
 from karaqueue.settings import Settings
 from karaqueue.store import Error, Store
 
@@ -76,6 +76,32 @@ def test_youtube_songs_are_downloaded_and_played_from_disk(tmp_path, monkeypatch
     assert client.get(playing["file"]).content == b"video"
     assert client.get("/downloads/dQw4w9WgXcQ").status_code == 403
     assert client.get(client.app.state.song_link("downloads", "../yt-dlp", code)).status_code == 404
+
+
+def test_finds_ytdlp_next_to_its_own_python_when_it_isnt_on_the_path(tmp_path, monkeypatch):
+    beside = fake_ytdlp(tmp_path)  # like .venv/bin/yt-dlp, with the environment not activated
+    on_path = tmp_path / "on-path"
+    on_path.mkdir()
+    monkeypatch.setattr(sys, "executable", str(tmp_path / "python"))
+    monkeypatch.setenv("PATH", str(on_path))
+    monkeypatch.delenv("KARAQUEUE_YTDLP", raising=False)
+    monkeypatch.setenv("KARAQUEUE_DOWNLOADS_DIR", str(tmp_path / "dl"))
+    assert find_ytdlp("yt-dlp") == beside
+    assert find_ytdlp("my-yt-dlp") == "my-yt-dlp"  # a command someone chose is used as it is
+    client = TestClient(create_app(Store()))
+    room = client.post("/api/rooms", json={"name": "Friday"}).json()
+    hits = client.get(f"/api/rooms/{room['code']}/search?q=africa",
+                      headers={"Authorization": "Bearer " + room["host_token"]}).json()
+    assert [h["video_id"] for h in hits] == ["dQw4w9WgXcQ"]
+
+    fake_ytdlp(on_path)
+    assert find_ytdlp("yt-dlp") == "yt-dlp"  # the PATH comes first
+
+
+def test_a_failed_search_says_why_in_the_log(caplog):
+    with pytest.raises(Error, match="Search isn't working"):
+        search("no-such-yt-dlp", "africa")
+    assert "no-such-yt-dlp" in caplog.text
 
 
 def test_screen_waits_for_the_file_and_never_gets_the_embed_while_downloading(tmp_path, monkeypatch):

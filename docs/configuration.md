@@ -8,7 +8,7 @@ Apart from the ones marked "set at startup only", you can also change any of the
 | --- | --- | --- |
 | `KARAQUEUE_DB` | `karaqueue.db` | Where the SQLite database lives. Set at startup only. |
 | `KARAQUEUE_HOST` | `0.0.0.0` | Address to listen on. Set at startup only. |
-| `KARAQUEUE_PORT` | `8000` | Port to listen on. Set at startup only. |
+| `KARAQUEUE_PORT` | `8000` | Port to listen on. Set at startup only. With Docker Compose, leave it alone and change the first number of `8000:8000` in `compose.yaml` instead. |
 | `KARAQUEUE_ADMIN_PASSWORD` | (none) | The admin page password. Without it, the server saves a one-time link to pick one, see below. Set at startup only. |
 | `KARAQUEUE_ALLOWED_FOLDERS` | (the folders below) | Folders, separated by `:`, that the admin page may point the library, downloads and recordings at. Set at startup only. |
 | `KARAQUEUE_PUBLIC_URL` | (from the request) | The address guests should use, for the join link and QR code. Set this if you run behind a reverse proxy. |
@@ -30,23 +30,23 @@ Apart from the ones marked "set at startup only", you can also change any of the
 | `KARAQUEUE_CODE_LENGTH` | `6` | Length of room codes, 5 to 12. Longer codes are harder to guess. |
 | `KARAQUEUE_RATE_LIMIT` | `1` | Caps how fast one address can guess room codes, start rooms, join and search. `2` doubles every cap, `0` turns them off. Wrong passwords have their own cap (see [Admin and accounts](admin.md#how-sign-in-works)). Raise it if lots of guests share one internet connection. |
 | `KARAQUEUE_TRUSTED_PROXIES` | `127.0.0.1` | Addresses (or networks, comma-separated) of your reverse proxy, so KaraQueue sees each guest's real address. See [Behind a reverse proxy](install.md#behind-a-reverse-proxy). Set at startup only. |
-| `KARAQUEUE_MEDIA_DIR` | (none) | A folder of karaoke videos on the server, or several separated by `:`. Turns on the song library, see below. |
-| `KARAQUEUE_YOUTUBE_API_KEY` | (none) | A YouTube Data API key. Turns on song search in the request form. Without it, guests can still paste YouTube links. |
+| `KARAQUEUE_MEDIA_DIR` | (none) | A folder of karaoke videos on the server, or several separated by `:`. Turns on the [song library](library.md). |
+| `KARAQUEUE_YOUTUBE_API_KEY` | (none) | A YouTube Data API key. Turns on song search in the request form. You don't need one if downloads are on: search then goes through yt-dlp. With neither, guests can still paste YouTube links. |
 | `KARAQUEUE_RECORDINGS_DIR` | (none) | A folder to keep recorded performances in. Turns on recording, see Screens. |
 | `KARAQUEUE_RECORDING_MAX_MB` | `100` | Biggest recording the server will take, in megabytes. An hour of singing is about 30. |
 | `KARAQUEUE_RECORDINGS_ROOM_MB` | `1000` | How much one room's recordings can add up to, in megabytes. |
 | `KARAQUEUE_RECORDINGS_MAX_GB` | `20` | How much every room's recordings can add up to, in gigabytes. |
-| `KARAQUEUE_SAVE_DIR` | (none) | Where songs saved from YouTube go for good, see below. Empty means a `YouTube` folder inside the first library folder. |
+| `KARAQUEUE_SAVE_DIR` | (none) | Where [songs saved from YouTube](library.md#saving-songs-into-the-library) go for good. Empty means a `YouTube` folder inside the first library folder. |
 | `KARAQUEUE_WHO_SAVES` | `hosts` | `hosts` lets anyone hosting a room save YouTube songs into the library from the host page; `admins` keeps it to the admin page. |
 | `KARAQUEUE_SAVES_PER_HOUR` | `10` | YouTube songs one room's host can save into the library in an hour. Admins aren't limited. |
 | `KARAQUEUE_SAVE_MAX_MB` | `500` | Songs bigger than this aren't saved. |
-| `KARAQUEUE_DOWNLOADS_DIR` | (none) | A folder to keep downloaded YouTube songs in. Turns on yt-dlp, see below. |
+| `KARAQUEUE_DOWNLOADS_DIR` | (none) | A folder to keep downloaded YouTube songs in. Turns on yt-dlp, see [Downloading YouTube songs](library.md#downloading-youtube-songs). |
 | `KARAQUEUE_DOWNLOADS_MAX_GB` | `10` | How big the downloads folder can get. The songs played or queued longest ago go first. |
 | `KARAQUEUE_DOWNLOADS_SONG_MB` | `500` | How big one downloaded song can be, in megabytes. A download that gets bigger is stopped and deleted. |
 | `KARAQUEUE_DOWNLOADS_PER_HOUR` | `200` | How many songs that aren't on the server yet one room can download in an hour. Songs past that still go in the queue and download later, or play from YouTube's player when their turn comes. |
 | `KARAQUEUE_SONG_LOOKUP` | `musicbrainz` | Where Look up finds a song's real title and artist on the admin page. `off` means the server never asks anyone. |
 | `KARAQUEUE_CONVERSIONS` | `2` | How many old-format videos (AVI, MPG and so on) can convert at once, across every screen. |
-| `KARAQUEUE_YTDLP` | `yt-dlp` | The yt-dlp command, if it isn't on the `PATH`. Set at startup only. |
+| `KARAQUEUE_YTDLP` | `yt-dlp` | The yt-dlp command, if it isn't on the `PATH` or in the same Python environment as KaraQueue. Set at startup only. |
 | `KARAQUEUE_YTDLP_FORMAT` | (mp4, up to 1080p) | A yt-dlp `-f` format string, if you want something else. |
 | `KARAQUEUE_ROOM_DAYS` | `30` | Rooms nobody has changed in this many days get deleted, along with their recordings. A room with a phone or screen still open is kept. `0` keeps rooms forever. |
 | `KARAQUEUE_TUNNEL` | `off` | A public https address through a tunnel, with nothing to set up on the router: `cloudflare` (a quick tunnel, no account), `cloudflare_named`, `tailscale` or `off`. While it's up, join links and QR codes use it. See [Public access](public-access.md#a-tunnel-the-easy-way). |
@@ -63,6 +63,8 @@ Apart from the ones marked "set at startup only", you can also change any of the
 | `KARAQUEUE_PORT_FORWARD` | `off` | `on` asks the router to forward the port here (UPnP, NAT-PMP or PCP), and takes it off again when the server stops. |
 | `KARAQUEUE_ROUTER_PORT` | `0` | The port on the router that guests' visits arrive on. `0` uses the same port as `KARAQUEUE_FORWARD_TO_PORT`. `443` makes the guest link https. |
 | `KARAQUEUE_FORWARD_TO_PORT` | `0` | The port on this machine the router forward leads to. `0` uses `KARAQUEUE_PORT` (plain http). Set it to an https server in front of KaraQueue, like Caddy on `443`. Set in the environment only. See [Public access](public-access.md#https-through-the-forward). |
+
+Number settings have a range. The admin page tells you the range when it refuses a value, but one from the environment that's out of range is ignored without a word, and the default is used. The tighter ones: `KARAQUEUE_SCREENS_PER_ADDRESS` 1 to 12, `KARAQUEUE_CONVERSIONS` 1 to 64, `KARAQUEUE_RATE_LIMIT` 0 to 100, `KARAQUEUE_NAME_LIMIT` 1 to 200, `KARAQUEUE_SONGS_PER_SINGER` and `KARAQUEUE_SAVES_PER_HOUR` 1 to 1000, `KARAQUEUE_DDNS_MINUTES` 1 to 1440.
 
 ## Settings the admin page can't change
 

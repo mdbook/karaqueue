@@ -15,6 +15,7 @@ import secrets
 import shutil
 import signal
 import subprocess
+import sys
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -231,6 +232,14 @@ class Downloads:
             oldest.unlink(missing_ok=True)
 
 
+def find_ytdlp(command: str) -> str:
+    """The yt-dlp to run. One installed beside KaraQueue in a virtual environment isn't on the PATH
+    unless the environment is activated, so when the default isn't there, look next to our Python."""
+    if command != "yt-dlp" or shutil.which(command):
+        return command
+    return shutil.which(command, path=os.path.dirname(sys.executable)) or command
+
+
 def search(command: str, query: str, suffix: str = "karaoke", limit: int = 8) -> list:
     """Search YouTube with yt-dlp, no API key needed."""
     query = " ".join((query or "").split())[:100]
@@ -241,8 +250,11 @@ def search(command: str, query: str, suffix: str = "karaoke", limit: int = 8) ->
             [command, "--quiet", "--no-warnings", "--flat-playlist", "-J",
              "--", f"ytsearch{limit}:{query} {suffix}".strip()],
             timeout=20)
+        if not result.stdout.strip():
+            raise RuntimeError(result.stderr.strip()[-300:] or "yt-dlp gave no answer")
         data = json.loads(result.stdout)
-    except Exception:
+    except Exception as exc:
+        log.warning("YouTube search failed: %s", exc)
         raise Error("Search isn't working right now", 502)
     hits = []
     for item in data.get("entries") or []:

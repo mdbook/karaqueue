@@ -25,7 +25,7 @@ On the admin page, under Settings, Tunnel, pick one:
 
 The Tunnel status under the setting shows the address once it's up, with a QR code to try from a phone. While it's up, join links and QR codes everywhere use it, even over a Public address you set yourself. TVs and host pages that are already open switch to it on their own. If the tunnel program stops, KaraQueue starts it again, waiting a little longer each time.
 
-In Docker, the image doesn't include cloudflared or tailscale. Run the tunnel as its own container instead, like [cloudflared's](https://hub.docker.com/r/cloudflare/cloudflared), and set Public address to its https address.
+In Docker, the image doesn't include cloudflared or tailscale. Run the tunnel as its own container instead, like [cloudflared's](https://hub.docker.com/r/cloudflare/cloudflared), and set Public address to its https address. Set `KARAQUEUE_TRUSTED_PROXIES` to that container's address or network too, or all your guests share one rate limit.
 
 Quick tunnels are meant for trying things out, so Cloudflare gives no guarantees for them. For a server that stays up all the time, use a named tunnel or Tailscale.
 
@@ -41,7 +41,7 @@ Make a free account and a hostname at one of these, then pick it under Dynamic D
 | [FreeDNS](https://freedns.afraid.org) | Optional, for the link shown | not used | The update token: open Dynamic DNS, copy the Direct URL, and take the long part after `update.php?` |
 | Custom update URL | Optional, fills in `{hostname}` | Optional, sent with the token as a password | Optional |
 
-For any other provider, pick Custom update URL and paste its update address, with `{ip}` where your address goes and `{hostname}` where the name goes, like `https://dns.example.net/update?host={hostname}&ip={ip}&key=...`. KaraQueue counts any 2xx answer as success.
+For any other provider, pick Custom update URL and paste its update address, with `{ip}` where your address goes and `{hostname}` where the name goes, like `https://dns.example.net/update?host={hostname}&ip={ip}&key=...`. KaraQueue counts any 2xx answer as success, unless it starts with a known error word like `KO`, `error` or `badauth`.
 
 **No-IP's free names expire.** No-IP emails you every 30 days asking you to confirm the hostname. Click the link in that email, or the name stops working. Updates from KaraQueue don't count as confirming it.
 
@@ -51,7 +51,7 @@ The token, password and custom update URL are kept like the YouTube API key: the
 
 ## Step 2: open the port on your router
 
-Turn on Open the port on the router. KaraQueue asks the router for a forward, trying UPnP first, then NAT-PMP, then PCP, and renews it while the server runs. The forward comes off when the server stops. The admin page shows which one worked and the port guests use. Port on the router picks that port; `0` uses the same one as the forward leads to on this machine, which is the one KaraQueue listens on (`KARAQUEUE_PORT`, `8000` by default) unless you set `KARAQUEUE_FORWARD_TO_PORT`.
+Turn on Open the port on the router. KaraQueue asks the router for a forward, trying UPnP first, then NAT-PMP, then PCP (on Windows and macOS, only UPnP), and renews it while the server runs. The forward comes off when the server stops. The admin page shows which one worked and the port guests use. Port on the router picks that port; `0` uses the same one as the forward leads to on this machine, which is the one KaraQueue listens on (`KARAQUEUE_PORT`, `8000` by default) unless you set `KARAQUEUE_FORWARD_TO_PORT`.
 
 Plenty of routers do this out of the box. Some need UPnP or NAT-PMP turned on in their settings first, and some never allow it.
 

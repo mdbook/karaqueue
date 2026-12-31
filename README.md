@@ -56,14 +56,14 @@ You need [Docker with the Compose v2 plugin](https://docs.docker.com/compose/ins
    docker compose up -d
    ```
 
-4. Open [localhost:8000](http://localhost:8000), choose **Host a night**, leave the name empty and sign in with your admin password. Start a room, then open its screen link on the TV. From another device, use this computer's network address instead of `localhost`, such as `http://192.168.1.10:8000`.
+4. Open [localhost:8000](http://localhost:8000), choose **Host a night**, leave the name empty and sign in with your admin password. Start a room, then open its screen link on the TV. The TV shows a code: let it in under **Screens & sound** on the host page. From another device, use this computer's network address instead of `localhost`, such as `http://192.168.1.10:8000`.
 
 ## Desktop app
 
 KaraQueue also comes as an app for Windows, macOS (Apple silicon) and Linux, in a window of its own, with YouTube support and a one-click public tunnel built in.
 
 1. Download it from the [latest release](https://github.com/mdbook/karaqueue/releases/latest): `KaraQueue-Setup-windows-x64.exe`, `KaraQueue-macos-arm64.dmg` or `KaraQueue-linux-x64.tar.gz`.
-2. Open it. It isn't signed yet, so the first time, click **More info**, then **Run anyway** on Windows, or right-click it and choose **Open** on a Mac.
+2. Open it. It isn't signed yet, so the first time you have to say it's fine. On Windows, click **More info**, then **Run anyway**. On a Mac, try to open it once, then click **Open Anyway** in System Settings under Privacy & Security (on macOS 14 or older, right-click it and choose **Open**).
 3. Click **Pick a password** on the dashboard, then **Host a night**. Turn on **Public tunnel** to let guests join from anywhere, with a QR code that follows it.
 
 The [desktop app guide](docs/desktop.md) covers each system, where your data lives, and building it yourself.
@@ -72,7 +72,7 @@ The [desktop app guide](docs/desktop.md) covers each system, where your data liv
 
 Put karaoke files in `songs`, or leave it empty to start with YouTube. Compose keeps the database, downloads and recordings in the `karaqueue-data` volume. Settings go in `.env`; after changing it, run `docker compose up -d` again. Most settings can also be changed at [/admin](http://localhost:8000/admin) without restarting. See the [configuration reference](docs/configuration.md) for every setting and [installation guide](docs/install.md) for backups and updates.
 
-Prefer Python? You need Python 3.9+, ffmpeg for conversions, and yt-dlp with a JavaScript runtime for YouTube downloads. Follow the [Python setup](docs/install.md#python).
+Prefer Python? You need Python 3.9+ (3.11+ for YouTube downloads), ffmpeg for conversions, and yt-dlp with a JavaScript runtime for YouTube downloads. Follow the [Python setup](docs/install.md#python).
 
 For guests outside your network, use https and set `KARAQUEUE_PUBLIC_URL`, see [Behind a reverse proxy](docs/install.md#behind-a-reverse-proxy). For a free dynamic DNS name or router port forwarding, see [Public access](docs/public-access.md).
 
@@ -122,9 +122,11 @@ Bug reports, ideas and pull requests are welcome. [CONTRIBUTING.md](CONTRIBUTING
 
 ### Weekly container build
 
-Every Monday, the existing GitLab schedule resolves the latest Python dependencies and
-`yt-dlp[default,deno]` for Python 3.12 on Linux, hashes the wheels it downloads, and
-installs them with `pip --require-hashes`. Every other build uses the committed
+Every Monday, the existing GitLab schedule takes the newest yt-dlp and resolves the other
+Python dependencies for Python 3.12 on Linux, hashes the wheels it downloads, and
+installs them with `pip --require-hashes`. CI sets `SOAK_CUTOFF` so that everything but
+yt-dlp has been out for a while first; `python ci/lock.py resolve` without it takes the
+newest of everything. Every other build uses the committed
 `requirements.lock`. The app itself installs without dependency resolution or build
 isolation, using the setuptools version from the lock. The lock doesn't cover the
 Python base image or Debian's ffmpeg packages.

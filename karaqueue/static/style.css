@@ -208,7 +208,7 @@ li.hidden-singer { opacity: .5; }
 .wipe { position: relative; display: inline-block; }
 .wipe::after {
   content: attr(data-text);
-  /* Bigger than the text by its padding, so letters that reach past their box (the k in Mik,
+  /* Bigger than the text by its padding, so letters that reach past their box (the k in Erik,
      a y's tail) are still covered by the gradient instead of showing the plain copy beneath. */
   position: absolute; inset: -.15em -.2em; padding: .15em .2em;
   color: var(--accent);

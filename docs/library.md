@@ -32,7 +32,7 @@ Songs only play from a link the room hands its screens for the song that's on. E
 
 ## Downloading YouTube songs
 
-Install [yt-dlp](https://github.com/yt-dlp/yt-dlp) with a JavaScript runtime (`pip install "yt-dlp[default,deno]"`) and ffmpeg, so it can join HD video and audio, then set `KARAQUEUE_DOWNLOADS_DIR`. The Docker image already has all of it. YouTube breaks old yt-dlp versions every so often, so if downloads stop working, update yt-dlp (with Docker, see [Updating](install.md#updating)). Then:
+Install [yt-dlp](https://github.com/yt-dlp/yt-dlp) with a JavaScript runtime (`.venv/bin/pip install "yt-dlp[default,deno]"` in the [Python setup](install.md#python), on Python 3.11 or newer) and ffmpeg, so it can join HD video and audio, then set `KARAQUEUE_DOWNLOADS_DIR`. The Docker image already has all of it. YouTube breaks old yt-dlp versions every so often, so if downloads stop working, update yt-dlp (see [Updating](install.md#updating)). Then:
 
 - Every YouTube song gets downloaded to the server the moment it's requested. By the time it comes up it plays from disk, so it can go to any speaker, gets recorded with its music, has no ads, and keeps playing if the internet drops. If a song comes up before it's done, the screen says it's getting the song ready and starts it the moment the file lands. Lots of karaoke channels don't let their videos play outside youtube.com, so with downloads on the screen never uses YouTube's player, unless the download itself fails.
 - Guests can search YouTube from the request form without an API key. The server runs two searches at a time and remembers answers for 15 minutes, since a party tends to search the same songs.

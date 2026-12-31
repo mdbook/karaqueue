@@ -140,13 +140,13 @@ def test_alert_skips_unset_webhook(monkeypatch, capsys):
 def test_alert_posts_one_line_and_does_not_leak_endpoint(failure, monkeypatch, capsys):
     alert = helper("alert")
     monkeypatch.setenv("FLEET_ALERT_WEBHOOK", "https://example.invalid/secret")
-    monkeypatch.setenv("CI_PROJECT_PATH", "mikayla/karaqueue")
+    monkeypatch.setenv("CI_PROJECT_PATH", "example/karaqueue")
     monkeypatch.setenv("CI_PIPELINE_URL", "https://example.invalid/pipelines/1")
 
     def post(request, timeout):
         assert timeout == 15 and request.method == "POST"
         assert json.loads(request.data) == {
-            "body": "mikayla/karaqueue: scheduled pipeline failed https://example.invalid/pipelines/1"}
+            "body": "example/karaqueue: scheduled pipeline failed https://example.invalid/pipelines/1"}
         if failure:
             raise OSError("https://example.invalid/secret")
         return SimpleNamespace(status=200)

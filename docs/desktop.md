@@ -17,8 +17,8 @@ Get the file for your computer from the [latest release](https://github.com/mdbo
 The app isn't signed by Apple or Microsoft yet, so the first time, your computer asks if you're sure:
 
 - **Windows:** run the installer. If SmartScreen says "Windows protected your PC", click **More info**, then **Run anyway**. When KaraQueue first starts, Windows asks whether to let it through the firewall: allow it on **private networks**, or phones on your Wi-Fi can't reach it.
-- **Mac:** open the `.dmg` and drag KaraQueue into Applications. The first time, right-click (or Control-click) KaraQueue in Applications and choose **Open**, then **Open** again. If your Mac only offers to move it to the bin, open Terminal and run `xattr -dr com.apple.quarantine /Applications/KaraQueue.app`, then open it normally.
-- **Linux:** extract it with `tar -xzf KaraQueue-linux-x64.tar.gz` and run `KaraQueue/KaraQueue`. It needs a desktop with X11 or Wayland; on Ubuntu or Debian, if no window appears, run `sudo apt install libxcb-cursor0`. Without a window it opens in your browser instead and keeps running. The window runs in Chromium's sandbox where the system allows it; where it doesn't (Ubuntu 24.04, or running as root), the window opens without it and the log says so.
+- **Mac:** open the `.dmg` and drag KaraQueue into Applications. The first time, try to open it once, then go to System Settings, Privacy & Security, and click **Open Anyway**. On macOS 14 or older, right-click (or Control-click) KaraQueue in Applications and choose **Open**, then **Open** again. If neither works, open Terminal and run `xattr -dr com.apple.quarantine /Applications/KaraQueue.app`, then open it normally.
+- **Linux:** extract it with `tar -xzf KaraQueue-linux-x64.tar.gz` and run `KaraQueue/KaraQueue`. It needs a desktop with X11 or Wayland; on Ubuntu or Debian, if no window appears, run `sudo apt install libxcb-cursor0`. Without a window it opens in your browser instead and keeps running. The window runs in Chromium's sandbox where the system allows it; where it doesn't (Ubuntu 24.04, or running as root), the window opens without it and the log says so. If you set `QTWEBENGINE_DISABLE_SANDBOX` yourself, KaraQueue skips that check and leaves it as it is.
 
 ## The first five minutes
 
@@ -46,7 +46,7 @@ Everything KaraQueue keeps (the database, YouTube downloads, recordings and the 
 | --- | --- |
 | Windows | `%APPDATA%\KaraQueue` |
 | Mac | `~/Library/Application Support/KaraQueue` |
-| Linux | `~/.local/share/karaqueue` |
+| Linux | `~/.local/share/karaqueue`, or `karaqueue` inside `$XDG_DATA_HOME` if that's set |
 
 To back up, copy the data folder while KaraQueue is closed. Uninstalling the app leaves it, so your rooms, accounts and settings are there if you install again.
 
@@ -66,7 +66,7 @@ Download the new release and install it over the old one (on a Mac, replace the 
 
 ## Building it yourself
 
-The release files are built by [the desktop workflow](../.github/workflows/desktop.yml) on GitHub, for each system on its own runner. To build on your own computer, with Python 3.9 or newer:
+The release files are built by [the desktop workflow](../.github/workflows/desktop.yml) on GitHub, for each system on its own runner. To build on your own computer, with Python 3.12 (what the workflow uses):
 
 ```bash
 pip install . pyinstaller pillow "yt-dlp[default]" pywebview   # on Linux: "pywebview[qt]"
@@ -75,6 +75,6 @@ pyinstaller desktop-build/karaqueue.spec
 python desktop-build/smoke.py dist/KaraQueue/KaraQueue   # starts it and checks it works
 ```
 
-`fetch_tools.py` checks each download against the SHA-256 in `desktop-build/tools.sha256`, and stops if one is missing or doesn't match. After changing a version in it, run `python desktop-build/fetch_tools.py --pin` to write the new hashes, then review and commit that file.
+`fetch_tools.py` checks each download against the SHA-256 in `desktop-build/tools.sha256`, and stops if one is missing or doesn't match. After changing a version in it, run `python desktop-build/fetch_tools.py --pin` to write the new hashes, then review and commit that file. Add `--window` to `smoke.py` to fail when the window doesn't open. On a Mac, set `KARAQUEUE_VERSION` before `pyinstaller` to give the app a version number (`0` otherwise).
 
-The app lands in `dist/` (`dist/KaraQueue.app` on a Mac). To run the desktop app from a source checkout instead, `pip install -e '.[desktop]'` and run `karaqueue-desktop`; it uses whatever ffmpeg, yt-dlp and cloudflared are on your `PATH`.
+The app lands in `dist/` (`dist/KaraQueue.app` on a Mac). To run the desktop app from a source checkout instead, `pip install -e '.[desktop]'` (on Linux, `"pywebview[qt]"` too) and run `karaqueue-desktop`; it uses whatever ffmpeg, yt-dlp and cloudflared are on your `PATH`.

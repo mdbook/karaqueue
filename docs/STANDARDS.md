@@ -30,7 +30,7 @@ The rules this code already follows. Where the code disagrees with itself, the r
 ### JavaScript
 
 - 2 spaces, double quotes, semicolons, `const` by default.
-- Build DOM with `h(tag, attrs, ...children)` from `kq.js` so user text always goes in as text. Never put user text in `innerHTML`. The only `innerHTML` is server-generated QR markup.
+- Build DOM with `h(tag, attrs, ...children)` from `kq.js` so user text always goes in as text. Never put user text in `innerHTML`. The only `innerHTML` is server-generated QR markup and one fixed icon in `room.html`.
 - Wrap anything a click starts in `act(fn)` so errors land in the toast. Call the server through `api(method, path, body)`.
 - Browser storage keys start with `kq:` (`kq:theme`, `kq:<ROOM>`).
 - Inline scripts are allowed by a Content Security Policy hash computed at startup, and only exact `<script>` tags are hashed. Do not add attributes to an inline `<script>` tag, inline event handlers (`onclick="..."`), or scripts from a new origin.
@@ -91,7 +91,7 @@ The rules this code already follows. Where the code disagrees with itself, the r
 ## Build and release
 
 - CI runs `pip install '.[dev]'` and `pytest -q` on every push and merge request. GitLab CI also checks `requirements.lock` and builds a container image per branch (`latest` on `main`); GitHub Actions also builds and smoke-tests the desktop app on Windows, macOS and Linux.
-- The container installs only hash-pinned wheels from `requirements.lock`, and `python ci/lock.py check` fails the build if it is out of step with `pyproject.toml`. A scheduled CI job refreshes it with `python ci/lock.py resolve`; a person reviews and commits the result. Do not edit it by hand.
+- The container installs only hash-pinned wheels from `requirements.lock`, `python ci/lock.py check` fails the build if a hash is missing or a package is listed twice, and `pip check` in the `Dockerfile` fails it if the lock is out of step with `pyproject.toml`. A scheduled CI job refreshes it with `python ci/lock.py resolve`; a person reviews and commits the result. Do not edit it by hand.
 - The version lives in `pyproject.toml`. A `v*` tag publishes the desktop builds to the GitHub release.
 - Nothing in this repo deploys a server. People upgrade with `git pull && docker compose up -d --build` (see [install.md](install.md)).
 - Leave `.gitlab-ci.yml`, `.github/workflows/`, `Dockerfile`, `compose.yaml`, `LICENSE` and `karaqueue/static/fonts/` alone unless the change is about them.
@@ -100,5 +100,5 @@ The rules this code already follows. Where the code disagrees with itself, the r
 
 Recorded here, not fixed.
 
-1. No linter or formatter is configured. About 135 lines run past 120 characters, and a default `ruff check` reports 9 lambda assignments, 3 unused imports, 1 unused variable and 1 line with two imports.
+1. No linter or formatter is configured. About 210 lines of Python run past 120 characters, and a default `ruff check` reports 9 lambda assignments, 3 unused imports, 1 unused variable and 1 line with two imports.
 2. A few older commit subjects use `fix:`, `docs:` or `ci:` prefixes.
