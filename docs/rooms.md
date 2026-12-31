@@ -12,7 +12,7 @@ Starting a room also asks how **guest accounts** work in it. Shared with the ser
 
 A crew that meets every week can keep one room instead of making a new one each time. In Room settings, turn on **Keep this room**: same code, link and QR code every week, and guests stay signed in between nights. A kept room is deleted after 90 days nobody uses it, or whatever you set under Delete it after, or Never. If the server's `KARAQUEUE_ROOM_DAYS` is 0 (rooms never expire), kept rooms never expire either.
 
-A new night clears everyone's queued songs and the turn, and starts the rotation again from the top. The singers, their accounts and the recordings stay. **New night by itself** (on by default) does it the next time anyone opens the room after it's been quiet for 12 hours, or the hours you pick. Turn it off and last night's queue stays until you press **Start a new night now**. Either way, each singer's first song of the new night puts them at the back of the line, so the rotation goes in the order people turn up tonight, not last week's.
+A new night clears everyone's queued songs and the turn, and starts the rotation again from the top. The singers, their accounts and the recordings stay. **New night by itself** (on by default) does it the next time anyone opens or uses the room after it's been quiet for 12 hours, or the hours you pick. Turn it off and last night's queue stays until you press **Start a new night now**. Either way, each singer's first song of the new night puts them at the back of the line, so the rotation goes in the order people turn up tonight, not last week's.
 
 ## How the rotation works
 

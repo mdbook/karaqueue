@@ -303,7 +303,7 @@ def test_a_screen_whose_connection_drops_sends_the_songs_end_and_its_recording_a
 const assert = require("assert/strict");
 const code = "ROOM22", displayId = "tv-1234abcd", recType = "audio/webm;codecs=opus", monitor = false;
 const display = { record: true }, localStorage = { setItem() {} }, screenKey = "test";
-let uploadKey = "old-key", meters = false, rec = null, doneSong = null, loadedSong = 7, gettingTimer = null;
+let uploadKey = "old-key", meters = false, rec = null, doneSong = null, loadedSong = 7, gettingTimer = null, asks = 0, shown = 0;
 let state = { now_playing: { id: 7 } }, server = { now_playing: { id: 7 } };
 let online = true, me = null, sent = [], posts = [], refusal = null, answers = [], puts = [], flashes = [];
 const ticks = [], setInterval = (fn) => ticks.push(fn);

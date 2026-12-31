@@ -113,13 +113,21 @@ class OIDC:
             # Provider errors can contain tokens or client secrets. Never include them in a response or log.
             raise Error("Couldn't reach sign-in. Ask an admin to check the SSO settings.", 503) from None
 
-    def finish(self, state: str, browser: str, code: str) -> tuple:
+    def target(self, state: str) -> str:
+        """The page a sign-in started from, "home" when it isn't known."""
+        with self.lock:
+            pending = self.pending.get(state)
+        return pending[5] if pending else "home"
+
+    def finish(self, state: str, browser: str, code: str, error: str = "") -> tuple:
         config = self._config()
         with self.lock:
             pending = self.pending.pop(state, None)
         if not pending or not browser or not secrets.compare_digest(browser.encode(), pending[1].encode()):
             raise Error("That sign-in link isn't valid. Start signing in again.", 401)
-        created, _, nonce, verifier, redirect_uri, target, old_config, metadata = pending
+        created, _, nonce, verifier, redirect_uri, _, old_config, metadata = pending
+        if error:  # the provider's own word for it, so only that there was one counts
+            raise Error("That sign-in was cancelled or turned down. Start signing in again.", 401)
         if time.time() - created >= SECONDS or old_config != config or not code or len(code) > 8192:
             raise Error("That sign-in has expired. Start signing in again.", 401)
         try:
@@ -170,6 +178,6 @@ class OIDC:
             groups = claims.get(groups_claim, [])
             role = "admin" if admin_group and isinstance(groups, list) and admin_group in groups else default_role
             name = claims.get("preferred_username") or claims.get("name") or "Host"
-            return issuer, claims["sub"], name if isinstance(name, str) else "Host", role, target
+            return issuer, claims["sub"], name if isinstance(name, str) else "Host", role
         except Exception:
             raise Error("Couldn't verify that sign-in. Start signing in again.", 401) from None

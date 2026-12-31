@@ -1044,16 +1044,21 @@
 
   // While the server fetches the song that's on, check back every few seconds for the file. Turned away or
   // failed while the socket is up, nothing else would make the screen ask again, so it does so itself.
-  let gettingTimer = null;
+  let gettingTimer = null, asks = 0, shown = 0;
   const refresh = act(async () => {
+    const mine = ++asks;
+    let answer;
     try {
-      state = await api("GET", "/rooms/" + code);
+      answer = await api("GET", "/rooms/" + code);
     } catch (e) {
       if (e.status === 404) return roomGone();
       clearTimeout(gettingTimer);
       if (sock && sock.readyState === 1) gettingTimer = setTimeout(refresh, 10000); // otherwise reconnecting does it
       throw e;
     }
+    if (mine < shown) return; // answers can cross on the way, and a newer one is on the screen
+    shown = mine;
+    state = answer;
     if (!state.now_playing || state.now_playing.id !== endedSong) endedSong = null; // the show moved on
     render();
     showStuck();
@@ -1158,6 +1163,7 @@
   showBadge(6000);
 
   live(refresh, {
+    steady: !monitor,
     ondata: (pcm) => fromPhone.sound(pcm),
     onopen: (ws) => {
       sock = ws;

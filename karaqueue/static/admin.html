@@ -388,7 +388,7 @@
         qr.innerHTML = t.qr_svg; // Server-generated QR markup.
         body.push(h("div", { class: "row" }, h("span", {}, "Guests can use ", outLink(t.url, t.url)),
           h("button", { class: "ghost small", type: "button", onclick: act(async () => {
-            await navigator.clipboard.writeText(t.url);
+            await copyText(t.url);
             flash("Copied", "ok");
           }) }, "Copy")), qr,
           h("p", { class: "item-help" }, "Join links and QR codes use it while it's up."));
@@ -501,7 +501,7 @@
     return h("div", { class: "row link-box" },
       h("input", { readonly: true, value: url, "aria-label": "Link to send", onfocus: (e) => e.target.select() }),
       h("button", { class: "small", type: "button", onclick: act(async () => {
-        await navigator.clipboard.writeText(url);
+        await copyText(url);
         flash("Link copied", "ok");
       }) }, "Copy"));
   }

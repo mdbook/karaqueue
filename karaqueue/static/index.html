@@ -125,12 +125,13 @@ tabs.forEach(tab => {
   }
 
   // Room keys are kq:<CODE> with a role; the other kq: keys (theme, account, guest) are lower case.
+  // Singing in a room you also host has its own slot, kq:<CODE>:singer.
   function savedRooms() {
     const out = [];
     for (let i = 0; i < localStorage.length; i++) {
-      const m = /^kq:([A-Z0-9]+)$/.exec(localStorage.key(i) || "");
+      const m = /^kq:(([A-Z0-9]+)(?::singer)?)$/.exec(localStorage.key(i) || "");
       const saved = m && keys.get(m[1]);
-      if (saved && saved.token && (saved.role === "host" || saved.role === "singer")) out.push({ ...saved, code: m[1], src: "browser" });
+      if (saved && saved.token && (saved.role === "host" || saved.role === "singer")) out.push({ ...saved, code: m[2], slot: m[1], src: "browser" });
     }
     return out;
   }
@@ -145,9 +146,9 @@ tabs.forEach(tab => {
     const i = state.up_next ? ready.findIndex((s) => s.name === state.up_next.singer) : -1;
     return i < 0 ? ready : ready.slice(i).concat(ready.slice(0, i));
   }
-  // Where you stand in a room you joined: found by this browser's singer id, or by your account name.
-  function spotOf(state, who) {
-    const mine = state.rotation.find((s) => (who.id != null ? s.id === who.id : s.name === who.name));
+  // Where you stand in a room you joined.
+  function spotOf(state, singerId) {
+    const mine = state.rotation.find((s) => s.id === singerId);
     if (!mine) return null;
     const np = state.now_playing;
     if (np && np.singer === mine.name) return { text: "You're singing" };
@@ -161,13 +162,13 @@ tabs.forEach(tab => {
   async function look(item) {
     if (item.closed) return item;
     const room = await getJSON("/rooms/" + item.code);
-    const saved = item.src === "browser" ? keys.get(item.code) : null;
+    const saved = item.src === "browser" ? keys.get(item.slot) : null;
     if (room.status === 404) {
-      if (saved) keys.set(item.code, { ...saved, closed: true });
+      if (saved) keys.set(item.slot, { ...saved, closed: true });
       return item.src === "browser" ? { ...item, closed: true } : null;
     }
     if (!room.data) return null;
-    if (saved && saved.name !== room.data.name) keys.set(item.code, { ...saved, name: room.data.name }); // for the closed group later
+    if (saved && saved.name !== room.data.name) keys.set(item.slot, { ...saved, name: room.data.name }); // for the closed group later
     if (item.role === "host" && item.src === "account" && item.token) {
       // A key this device got from a sign-in that has since ended no longer works; get a new one on open.
       const me = await getJSON("/rooms/" + item.code + "/me", item.token);
@@ -176,7 +177,7 @@ tabs.forEach(tab => {
     let spot = null;
     if (item.role === "singer") {
       const me = item.token ? await getJSON("/rooms/" + item.code + "/me", item.token) : null;
-      spot = spotOf(room.data, me && me.data && me.data.role === "singer" ? { id: me.data.id } : { name: item.account });
+      spot = spotOf(room.data, me && me.data && me.data.role === "singer" ? me.data.id : item.singer);
     }
     return { ...item, name: room.data.name, state: room.data, spot };
   }
@@ -190,7 +191,7 @@ tabs.forEach(tab => {
     const hostAccount = !!(owned && owned.data && owned.data.account), joinAccount = !!(info && info.data);
     const hosting = new Map(), joined = new Map();
     if (hostAccount) for (const r of owned.data.rooms) hosting.set(r.code, { code: r.code, name: r.name, role: "host", src: "account" });
-    if (joinAccount) for (const r of info.data.rooms) joined.set(r.code, { code: r.code, name: r.name, role: "singer", src: "account", account: info.data.name });
+    if (joinAccount) for (const r of info.data.rooms) joined.set(r.code, { code: r.code, name: r.name, role: "singer", src: "account", singer: r.singer_id });
     for (const saved of savedRooms()) {
       const list = saved.role === "host" ? hosting : joined, had = list.get(saved.code);
       list.set(saved.code, had ? { ...had, token: saved.token } : saved);
@@ -207,9 +208,9 @@ tabs.forEach(tab => {
     renderRooms();
   }
 
-  function forget(codes, message) {
-    codes.forEach((c) => keys.drop(c));
-    const keep = (r) => !(codes.includes(r.code) && (r.src === "browser" || r.closed));
+  function forget(slots, message) {
+    slots.forEach((s) => keys.drop(s));
+    const keep = (r) => !(slots.includes(r.slot) && (r.src === "browser" || r.closed));
     rooms.hosting = rooms.hosting.filter(keep);
     rooms.joined = rooms.joined.filter(keep);
     renderRooms();
@@ -221,7 +222,7 @@ tabs.forEach(tab => {
     e.preventDefault();
     const res = await getJSON("/admin/me/rooms/" + r.code + "/host", signedIn()?.token, "POST");
     if (!res.data) throw new Error("Couldn't open the host booth. Sign in again, then try once more.");
-    keys.set(r.code, { role: "host", token: res.data.host_token, name: r.name });
+    saveHostKey(r.code, { token: res.data.host_token, name: r.name });
     location.href = href;
   });
 
@@ -238,7 +239,7 @@ tabs.forEach(tab => {
     }
     status.unshift(h("span", { class: "code inline-code" }, h("span", { class: "sr" }, "Room code "), r.code));
     if (r.spot && !r.closed) status.push(h("span", { class: "spot" + (r.spot.calm ? " calm" : "") }, r.spot.text));
-    const needsKey = host && r.src === "account" && !(keys.get(r.code) || {}).token;
+    const needsKey = host && r.src === "account" && (keys.get(r.code) || {}).role !== "host";
     return h("li", { class: "room" + (r.closed ? " closed" : "") },
       h("div", { class: "room-tile" }, h("span", { class: "code" }, h("span", { class: "sr" }, "Room code "), r.code)),
       h("div", { class: "room-main" },
@@ -247,7 +248,7 @@ tabs.forEach(tab => {
       r.closed ? null : h("span", { class: "room-go", "aria-hidden": "true" }, h("span", {}, host ? "Host booth" : "Rejoin"), icon("M9 6l6 6-6 6")),
       r.src === "browser" || r.closed
         ? h("button", { type: "button", class: "forget icon", "aria-label": "Forget " + name + " on this browser", title: "Forget on this browser",
-          onclick: () => forget([r.code], "Forgot " + name + " on this browser") }, icon("M7 7l10 10M17 7L7 17"))
+          onclick: () => forget([r.slot], "Forgot " + name + " on this browser") }, icon("M7 7l10 10M17 7L7 17"))
         : null);
   }
 
@@ -262,7 +263,7 @@ tabs.forEach(tab => {
       h("summary", {}, plural(closed.length, "closed room", "closed rooms")),
       h("ul", { class: "room-list" }, closed.map(roomRow)),
       h("div", { class: "more-row" }, h("button", { type: "button", class: "quiet small",
-        onclick: () => forget(closed.map((r) => r.code), "Forgot the closed rooms") }, "Forget closed rooms"))));
+        onclick: () => forget(closed.map((r) => r.slot), "Forgot the closed rooms") }, "Forget closed rooms"))));
     return out;
   }
 

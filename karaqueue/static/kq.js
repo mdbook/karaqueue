@@ -13,6 +13,12 @@ const keys = {
 // The saved key api() sends. A browser hosting a room can sing in it too, so the singer
 // page keeps its key in a slot of its own then (room.html sets this).
 let keySlot = code;
+// Saves a host key. A singer key already in the room's slot moves over to the singer page's own.
+function saveHostKey(room, value) {
+  const had = keys.get(room);
+  if (had && had.role === "singer") keys.set(room + ":singer", had);
+  keys.set(room, { role: "host", ...value });
+}
 // Headers a page adds to every call about the room. A screen says which one it is here (screen.html).
 let roomHeaders = () => ({});
 
@@ -58,10 +64,11 @@ async function api(method, path, body) {
 // Calls `refresh` now and whenever the server says the room changed. Reconnects if the socket drops.
 // Options: `types` lists which message types trigger a refresh (default just "update"),
 // `onopen(ws)` runs on every (re)connect, `onmessage(msg, ws)` sees every message, `ondata(buffer)`
-// gets a phone's sound when it comes through the server.
+// gets a phone's sound when it comes through the server, `steady` keeps the socket when the page was
+// only out of view (a dropped screen takes its sound and phone mic down with it).
 function live(refresh, opts = {}) {
   const types = opts.types || ["update"];
-  let wait = 500, opened = 0, sock = null, retry = null, gone = false, turnedAway = false;
+  let wait = 500, opened = 0, sock = null, retry = null, gone = false, turnedAway = false, away = 0;
   const status = (connected) => document.querySelectorAll("[data-connection]").forEach(el => {
     el.textContent = connected ? "Live updates" : "Reconnecting…";
     el.dataset.status = connected ? "online" : "offline";
@@ -72,6 +79,7 @@ function live(refresh, opts = {}) {
     if (opts.ondata) ws.binaryType = "arraybuffer";
     ws.onopen = () => {
       status(true);
+      turnedAway = false;
       opened = Date.now();
       // Someone else on this Wi-Fi may have used up the wrong room codes. Then the server keeps
       // only sockets that say who they are.
@@ -99,12 +107,22 @@ function live(refresh, opts = {}) {
       wait = Math.min(wait * 2, 10000);
     };
   };
-  // Back on the Wi-Fi, or the phone woke up: reconnect now instead of waiting out the backoff.
+  const left = () => { away = away || Date.now(); };
+  // Back on the Wi-Fi, or the phone woke up: catch up now instead of waiting out the backoff. After more
+  // than a moment the socket can look open and be long gone, so let go of it quietly and connect again.
   const wake = () => {
-    if (gone || turnedAway || document.hidden || (sock && sock.readyState <= WebSocket.OPEN)) return;
+    if (document.hidden) { if (!opts.steady) left(); return; }
+    const stale = away && Date.now() - away > 5000;
+    away = 0;
+    if (gone || turnedAway) return;
+    if (sock.readyState <= WebSocket.OPEN && !stale) return refresh();
+    sock.onopen = sock.onmessage = sock.onclose = null;
+    sock.close();
+    status(false);
     wait = 500;
     connect();
   };
+  addEventListener("offline", left);
   addEventListener("online", wake);
   document.addEventListener("visibilitychange", wake);
   refresh();
@@ -162,8 +180,9 @@ async function copyText(value) {
     try { await navigator.clipboard.writeText(value); return; } catch (_) { /* Try the LAN fallback. */ }
   }
   const previous = document.activeElement;
+  // Behind an open dialog nothing can take focus, so the field goes inside it.
   const field = h("textarea", { "aria-label": "Link to copy", style: "position:fixed;left:-9999px;top:0" }, value);
-  document.body.append(field);
+  (document.querySelector("dialog[open]") || document.body).append(field);
   field.select();
   const copied = document.execCommand("copy");
   field.remove();

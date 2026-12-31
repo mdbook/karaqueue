@@ -123,8 +123,13 @@
 <script>
   const $ = (id) => document.getElementById(id);
   // A host who scans the join code can sign up too, without losing the host key.
-  const hosting = (keys.get(code) || {}).role === "host";
-  if (hosting) keySlot = code + ":singer";
+  let hosting;
+  function pickSlot() {
+    const saved = keys.get(code);
+    hosting = !!saved && saved.role === "host";
+    keySlot = hosting || (!saved && keys.get(code + ":singer")) ? code + ":singer" : code;
+  }
+  pickSlot();
   let me = null;
   let youtube = false, library = false, recordings = false;
   let server = { youtube: false, library: false }; // what /api/config says is set up
@@ -202,13 +207,15 @@
     $("room-name").textContent = state.name;
     $("room-code").textContent = state.code;
 
+    pickSlot(); // a co-host link may have been opened in another tab
     await claimFromLink();
     const saved = keys.get(keySlot);
-    me = null;
+    let mine = null; // the buttons on the page use `me`, so leave it alone until the answer is in
     if (saved) {
-      try { me = await api("GET", "/rooms/" + code + "/me"); }
+      try { mine = await api("GET", "/rooms/" + code + "/me"); }
       catch (e) { if (e.status === 401) keys.drop(keySlot); else throw e; }
     }
+    me = mine;
     $("join-card").hidden = !!me;
     const acct = account.get();
     $("join").hidden = !!acct;
@@ -258,9 +265,9 @@
     const res = await fetch("/api/rooms/" + code + "/recordings/" + take.id + "/file",
       { headers: { Authorization: "Bearer " + keys.get(keySlot).token } });
     if (!res.ok) throw new Error("Couldn't get that recording. Try again in a moment.");
-    const name = (res.headers.get("content-disposition") || "").match(/filename="?([^";]+)"?/);
+    const ext = (/\.([A-Za-z0-9]+)"?\s*$/.exec(res.headers.get("Content-Disposition") || "") || [, "webm"])[1];
     const url = URL.createObjectURL(await res.blob());
-    const a = h("a", { href: url, download: name ? decodeURIComponent(name[1]) : take.title });
+    const a = h("a", { href: url, download: take.title.replace(/[\\/:*?"<>|]+/g, " ") + "." + ext });
     document.body.append(a);
     a.click();
     a.remove();
@@ -765,7 +772,14 @@
     draw();
   }
 
+  // The list redraws under the finger, so a double tap on Remove would hit the next song too.
+  const removing = new Set();
+  let removedAt = 0;
+
   function renderMine() {
+    for (const id of removing) {
+      if (!me.songs.some((s) => s.id === id)) { removing.delete(id); removedAt = Date.now(); }
+    }
     const rows = me.songs.map((song, i) => {
       const fresh = !firstLoad && !seenSongs.has(song.id);
       seenSongs.add(song.id);
@@ -808,7 +822,10 @@
   }
 
   async function remove(song) {
-    await api("DELETE", "/rooms/" + code + "/songs/" + song.id);
+    if (removing.has(song.id) || Date.now() - removedAt < 500) return;
+    removing.add(song.id);
+    try { await api("DELETE", "/rooms/" + code + "/songs/" + song.id); }
+    catch (e) { removing.delete(song.id); throw e; }
     flash("Removed " + song.title, "ok");
     refresh();
   }
@@ -881,7 +898,7 @@
     if (!box.hidden) { box.hidden = true; return; }
     const res = await api("POST", "/rooms/" + code + "/singers/" + me.id + "/link");
     const copy = h("button", { type: "button", class: "ghost small", onclick: act(async () => {
-      await navigator.clipboard.writeText(res.link);
+      await copyText(res.link);
       flash("Copied. It works once, for " + res.minutes + " minutes.", "ok");
     }) }, "Copy link");
     const qr = h("div", { class: "move-qr", role: "img", "aria-label": "QR code to sign another phone in as you" });

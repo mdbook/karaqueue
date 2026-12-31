@@ -119,6 +119,24 @@ def sign_in(client, provider, target="home"):
     return handoff.json()
 
 
+def refused(client, response, target="home"):
+    """A sign-in that didn't work goes back to the page it started from, which shows this reason."""
+    assert response.status_code == 303
+    assert response.headers["location"] == ("/admin" if target == "admin" else "/") + "#oidc=1"
+    assert "no-store" in response.headers["cache-control"]
+    handoff = client.post("/auth/oidc/session", headers={"X-KaraQueue-OIDC": "1"})
+    assert handoff.status_code == 401
+    assert set(handoff.json()) == {"detail"}
+    return handoff.json()["detail"]
+
+
+NOT_VALID = "That sign-in link isn't valid. Start signing in again."
+EXPIRED = "That sign-in has expired. Start signing in again."
+NOT_VERIFIED = "Couldn't verify that sign-in. Start signing in again."
+NO_ACCESS = "Your sign-in doesn't give you host access. Ask an admin."
+TURNED_OFF = "This account is turned off. Ask an admin to turn it back on."
+
+
 def test_unset_has_no_sign_in_and_no_public_configuration(monkeypatch):
     monkeypatch.delenv("KARAQUEUE_OIDC_ISSUER", raising=False)
     client = TestClient(create_app(Store()))
@@ -133,9 +151,8 @@ def test_missing_optional_dependency_explains_how_to_enable_sso(monkeypatch):
     monkeypatch.setenv("KARAQUEUE_OIDC_ISSUER", "https://login.example.com")
     monkeypatch.setitem(sys.modules, "jwt", None)
     client = TestClient(create_app(Store()))
-    response = client.get("/auth/oidc/start")
-    assert response.status_code == 503
-    assert "karaqueue[oidc]" in response.json()["detail"]
+    response = client.get("/auth/oidc/start", follow_redirects=False)
+    assert "karaqueue[oidc]" in refused(client, response)
 
 
 def test_happy_path_uses_normal_host_sessions_and_keeps_guests_public(provider):
@@ -167,14 +184,14 @@ def test_happy_path_uses_normal_host_sessions_and_keeps_guests_public(provider):
 def test_invalid_claims_are_refused(provider, claim, value):
     client = TestClient(create_app(Store()))
     provider.claims[claim] = value
-    assert callback(client, start(client, provider)).status_code == 401
+    assert refused(client, callback(client, start(client, provider))) == NOT_VERIFIED
     assert client.post("/auth/oidc/session", headers={"X-KaraQueue-OIDC": "1"}).status_code == 401
 
 
 def test_wrong_signature_is_refused(provider):
     provider.wrong_signature = True
     client = TestClient(create_app(Store()))
-    assert callback(client, start(client, provider)).status_code == 401
+    assert refused(client, callback(client, start(client, provider))) == NOT_VERIFIED
 
 
 @pytest.mark.parametrize("change", [{"use": "enc"}, {"kid": "another-key"}, {"alg": "RS512"},
@@ -182,28 +199,29 @@ def test_wrong_signature_is_refused(provider):
 def test_only_the_matching_signing_key_is_used(provider, change):
     provider.keys[0].update(change)
     client = TestClient(create_app(Store()))
-    assert callback(client, start(client, provider)).status_code == 401
+    assert refused(client, callback(client, start(client, provider))) == NOT_VERIFIED
 
 
 def test_discovery_must_match_the_configured_issuer(provider):
     provider.metadata["issuer"] = "https://other.example.com"
     client = TestClient(create_app(Store()))
     response = client.get("/auth/oidc/start", follow_redirects=False)
-    assert response.status_code == 503
+    assert refused(client, response) == "Couldn't reach sign-in. Ask an admin to check the SSO settings."
     assert provider.calls == ["/.well-known/openid-configuration"]
 
 
 def test_bad_state_browser_binding_and_replay_are_refused(provider):
     client = TestClient(create_app(Store()))
     state = start(client, provider)
-    assert callback(client, "wrong-state").status_code == 401
+    assert refused(client, callback(client, "wrong-state")) == NOT_VALID
     assert "/token" not in provider.calls
     # Knowing the state isn't enough: it must be the browser that started signing in.
-    assert callback(TestClient(client.app), state).status_code == 401
-    assert callback(client, state).status_code == 401
+    stranger = TestClient(client.app)
+    assert refused(stranger, callback(stranger, state)) == NOT_VALID
+    assert refused(client, callback(client, state)) == NOT_VALID
     state = start(client, provider)
     assert callback(client, state).status_code == 303
-    assert callback(client, state).status_code == 401
+    assert refused(client, callback(client, state)) == NOT_VALID
     assert client.post("/auth/oidc/session").status_code == 403  # no cross-site form handoff
     assert TestClient(client.app).post("/auth/oidc/session", headers={"X-KaraQueue-OIDC": "1"}).status_code == 401
 
@@ -213,12 +231,35 @@ def test_expired_or_reconfigured_transactions_are_refused(provider, monkeypatch)
     client = TestClient(app)
     state = start(client, provider)
     monkeypatch.setattr(oidc, "SECONDS", -1)
-    assert callback(client, state).status_code == 401
+    assert refused(client, callback(client, state)) == EXPIRED
     monkeypatch.setattr(oidc, "SECONDS", 600)
     state = start(client, provider)
     app.state.settings.set("oidc_client_id", "new-client")
-    assert callback(client, state).status_code == 401
+    assert refused(client, callback(client, state)) == EXPIRED
     assert "/token" not in provider.calls
+
+
+@pytest.mark.parametrize("target", ["home", "admin"])
+def test_a_cancelled_sign_in_goes_back_to_the_page_it_started_from(provider, target):
+    client = TestClient(create_app(Store()))
+    state = start(client, provider, target)
+    back = client.get("/auth/oidc/callback", follow_redirects=False,
+                      params={"state": state, "error": "access_denied", "error_description": "<b>provider words</b>"})
+    assert refused(client, back, target) == "That sign-in was cancelled or turned down. Start signing in again."
+    assert "/token" not in provider.calls
+    assert refused(client, callback(client, state)) == NOT_VALID  # used up
+    assert sign_in(client, provider, target)["role"] == "host"  # and trying again works
+
+
+def test_too_many_sign_ins_are_told_so_on_the_page(provider):
+    app = create_app(Store())
+    app.state.settings.set("rate_limit", 0.1)
+    client = TestClient(app)
+    for _ in range(50):
+        response = client.get("/auth/oidc/start", params={"target": "admin"}, follow_redirects=False)
+        if response.headers["location"].startswith("/"):
+            break
+    assert "a lot of requests" in refused(client, response, "admin")
 
 
 def test_same_subject_finds_the_account_not_a_matching_name_and_disabled_stays_refused(provider):
@@ -233,7 +274,7 @@ def test_same_subject_finds_the_account_not_a_matching_name_and_disabled_stays_r
     again = sign_in(client, provider)
     assert again["id"] == who["id"] and again["name"] == who["name"]
     store.update_user(who["id"], disabled=1)
-    assert callback(client, start(client, provider)).status_code == 403
+    assert refused(client, callback(client, start(client, provider))) == TURNED_OFF
     assert client.get("/api/admin/me", headers=bearer(who["token"])).status_code == 401
 
 
@@ -256,7 +297,7 @@ def test_default_none_refuses_unmapped_sign_in(provider, monkeypatch):
     monkeypatch.setenv("KARAQUEUE_OIDC_DEFAULT_ROLE", "none")
     store = Store()
     client = TestClient(create_app(store))
-    assert callback(client, start(client, provider)).status_code == 403
+    assert refused(client, callback(client, start(client, provider))) == NO_ACCESS
     assert store.users() == []
 
 
@@ -274,7 +315,7 @@ def test_denied_remap_revokes_access_and_can_be_granted_again(provider, monkeypa
     reset = store.add_invite("admin", None, user_id=who["id"])
     client.app.state.settings.set("oidc_default_role", "none")
     provider.claims["groups"] = []
-    assert callback(client, start(client, provider)).status_code == 403
+    assert refused(client, callback(client, start(client, provider))) == NO_ACCESS
     assert client.post("/auth/oidc/session", headers={"X-KaraQueue-OIDC": "1"}).status_code == 401
     for token in (who["token"], second["token"]):
         assert store.staff_session(token) is None
@@ -296,7 +337,7 @@ def test_denied_remap_revokes_access_and_can_be_granted_again(provider, monkeypa
     again = sign_in(client, provider)
     assert again["id"] == who["id"] and again["role"] == "admin"
     store.update_user(who["id"], disabled=1)
-    assert callback(client, start(client, provider)).status_code == 403
+    assert refused(client, callback(client, start(client, provider))) == TURNED_OFF
     store.db.close()
 
 

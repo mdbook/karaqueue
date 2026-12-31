@@ -299,6 +299,42 @@ def test_a_new_night_goes_in_the_order_people_turn_up(room):
     assert store.state(code)["now_playing"]["singer"] == "Kim"
 
 
+def test_swapping_your_only_song_keeps_your_spot_in_a_new_night(room):
+    store, code, host = room
+    alex, sam, kim = join(store, code, "Alex"), join(store, code, "Sam"), join(store, code, "Kim")
+    for _ in range(2):  # and again the week after
+        store.new_night(code, host)
+        store.add_song(code, alex, "Africa", "Toto")
+        sams = store.add_song(code, sam, "Hello", "Adele")["id"]
+        store.add_song(code, kim, "Zombie", "The Cranberries")
+        store.next(code, host)
+        for title in ("Dreams", "Rosanna"):
+            store.remove_song(code, sam, sams)
+            sams = store.add_song(code, sam, title, "x")["id"]
+            assert store.state(code)["up_next"] == {"singer": "Sam"}
+        assert [s["name"] for s in store.state(code)["rotation"]] == ["Alex", "Sam", "Kim"]
+
+
+def test_a_song_id_is_never_given_out_twice(tmp_path):
+    # Screens remember by id which songs they recorded, so a new song with an old id would lose its take.
+    db = str(tmp_path / "kq.db")
+    store = Store(db)
+    made = store.create_room("Friday")
+    code, host = made["code"], made["host_token"]
+    alex, sam = join(store, code, "Alex"), join(store, code, "Sam")
+    sung = store.add_song(code, sam, "Dreams", "Fleetwood Mac")["id"]
+    store.next(code, host)
+    store.next(code, host)
+    store.remove_singer(code, host, store.me(code, sam)["id"])  # their songs go with them
+    second = store.add_song(code, alex, "Africa", "Toto")["id"]
+    assert second > sung
+    assert [s["id"] for s in store.me(code, alex)["songs"]] == [second]
+    store.remove_song(code, alex, second)
+    store.db.close()
+    store = Store(db)  # nor after a restart
+    assert store.add_song(code, alex, "Rosanna", "Toto")["id"] > second
+
+
 def test_rooms_with_their_own_guest_accounts(room):
     store, code, host = room
     crew = store.create_room("Crew", own_accounts=True)["code"]
@@ -584,3 +620,43 @@ def test_guest_accounts_from_before_room_accounts_upgrade(tmp_path):
     with pytest.raises(Error):
         store.add_guest("ALEX", "z")
     assert store.start_guest_session(store.guest(name="Alex")["id"])  # sessions still point at guests
+
+
+def test_a_party_from_before_new_night_places_were_remembered_upgrades(tmp_path):
+    import sqlite3
+    db = str(tmp_path / "kq.db")
+    store = Store(db)
+    made = store.create_room("Friday")
+    code, host = made["code"], made["host_token"]
+    alex, sam, kim = join(store, code, "Alex"), join(store, code, "Sam"), join(store, code, "Kim")
+    store.new_night(code, host)
+    store.add_song(code, sam, "Hello", "Adele")
+    last = store.add_song(code, kim, "Zombie", "The Cranberries")["id"]
+    store.db.close()
+    old = sqlite3.connect(db)  # as the version before left it, in the middle of a night
+    columns = "id, room_id, name, token_hash, position, hidden, guest_id"
+    old.executescript(
+        "CREATE TABLE singers_old (id INTEGER PRIMARY KEY, room_id INTEGER NOT NULL REFERENCES rooms(id) ON DELETE CASCADE, "
+        "name TEXT NOT NULL, token_hash TEXT NOT NULL, position INTEGER NOT NULL, hidden INTEGER NOT NULL DEFAULT 0, "
+        "guest_id INTEGER REFERENCES guests(id) ON DELETE SET NULL, UNIQUE (room_id, name COLLATE NOCASE)); "
+        f"INSERT INTO singers_old ({columns}) SELECT {columns} FROM singers; DROP TABLE singers; "
+        "ALTER TABLE singers_old RENAME TO singers; DELETE FROM settings;")
+    old.close()
+    store = Store(db)
+    order = lambda: [s["name"] for s in store.state(code)["rotation"]]
+    assert order() == ["Alex", "Sam", "Kim"]
+    dreams = store.add_song(code, sam, "Dreams", "Fleetwood Mac")["id"]
+    assert dreams == last + 1
+    assert order() == ["Alex", "Sam", "Kim"]  # already took their place tonight
+    for song in store.me(code, sam)["songs"]:
+        store.remove_song(code, sam, song["id"])
+    store.add_song(code, sam, "Rosanna", "Toto")
+    assert order() == ["Alex", "Sam", "Kim"]
+    store.add_song(code, alex, "Africa", "Toto")
+    assert order() == ["Sam", "Kim", "Alex"]  # their first tonight
+    # Back on the older version for a while: it adds songs its own way, without noting the id.
+    with store.db:
+        theirs = store.db.execute("INSERT INTO songs (room_id, singer_id, title, artist, position, created_at) "
+                                  "SELECT room_id, id, 'Hey', 'x', 9, 1 FROM singers WHERE name = 'Kim'").lastrowid
+    store.db.close()
+    assert Store(db).add_song(code, kim, "Linger", "The Cranberries")["id"] == theirs + 1

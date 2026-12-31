@@ -35,6 +35,7 @@ CREATE TABLE IF NOT EXISTS singers (
     token_hash TEXT NOT NULL,
     position INTEGER NOT NULL,
     hidden INTEGER NOT NULL DEFAULT 0,
+    night_at REAL,  -- the room's night_at when they last went to the back for a new night
     UNIQUE (room_id, name COLLATE NOCASE)
 );
 CREATE TABLE IF NOT EXISTS songs (
@@ -158,6 +159,8 @@ PUBLIC_ID = "substr(token_hash, 1, 16)"
 INVITE_DAYS = 7  # how long a link to make an account works
 RESET_DAYS = 1  # how long a link to pick a new password works
 
+LAST_SONG_KEY = "songs:last-id"  # in the settings table: the highest song id given out so far
+
 # No 0/O or 1/I, so codes survive being read aloud or off a screen.
 CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 
@@ -272,6 +275,9 @@ class Store:
             self.db.execute("ALTER TABLE rooms ADD COLUMN night_at REAL")
         if "own_accounts" not in columns:
             self.db.execute("ALTER TABLE rooms ADD COLUMN own_accounts INTEGER NOT NULL DEFAULT 0")
+        # Or this one, from before a singer's place in the new night was remembered.
+        if "night_at" not in [c[1] for c in self.db.execute("PRAGMA table_info(singers)")]:
+            self.db.execute("ALTER TABLE singers ADD COLUMN night_at REAL")
         # Guest names were unique server-wide; now only within the accounts one room has to itself.
         if "room_id" not in [c[1] for c in self.db.execute("PRAGMA table_info(guests)")]:
             self.db.commit()
@@ -1063,7 +1069,7 @@ class Store:
         """What a signed-in guest sees about their account: its name and the rooms they're in."""
         with self.lock:
             guest = self._one("SELECT name FROM guests WHERE id = ?", guest_id)
-            rooms = self.db.execute("SELECT r.code, r.name FROM singers s JOIN rooms r ON r.id = s.room_id "
+            rooms = self.db.execute("SELECT r.code, r.name, s.id AS singer_id FROM singers s JOIN rooms r ON r.id = s.room_id "
                                     "WHERE s.guest_id = ? ORDER BY r.touched_at DESC LIMIT 20", (guest_id,))
             return {"name": guest["name"] if guest else "", "rooms": [dict(r) for r in rooms]}
 
@@ -1210,23 +1216,33 @@ class Store:
                 singer_id = me
             elif singer_id is None:
                 raise Error("Pick which singer this song is for")
-            self._singer(room, singer_id)
+            singer = self._singer(room, singer_id)
             queued = self._queued(singer_id)
             limit = options["songs_per_singer"] or self.songs_per_singer
             if role == "singer" and len(queued) >= limit:
                 raise Error(f"You can queue up to {limit} songs at a time", 409)
             position = queued[-1]["position"] + 1 if queued else 0
-            if room["night_at"] and not self._one("SELECT 1 FROM songs WHERE singer_id = ? AND created_at >= ?",
-                                                  singer_id, room["night_at"]):
+            if room["night_at"] and singer["night_at"] != room["night_at"]:
                 # A singer's first song of a new night puts them at the back, so a weekly room goes in
-                # the order people turn up tonight, not last week's.
-                self.db.execute("UPDATE singers SET position = (SELECT MAX(position) + 1 FROM singers WHERE room_id = ?) "
-                                "WHERE id = ?", (room["id"], singer_id))
-            cur = self.db.execute(
-                "INSERT INTO songs (room_id, singer_id, title, artist, video_id, media, position, created_at) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                (room["id"], singer_id, title, artist, video_id, media, position, time.time()))
-        return {"id": cur.lastrowid}
+                # the order people turn up tonight, not last week's. Remembered on the singer, since
+                # swapping that song for another deletes it. Someone with a song from tonight already
+                # went to the back before this was remembered (an upgrade mid-party).
+                if not self._one("SELECT 1 FROM songs WHERE singer_id = ? AND created_at >= ?", singer_id, room["night_at"]):
+                    self.db.execute("UPDATE singers SET position = (SELECT MAX(position) + 1 FROM singers WHERE room_id = ?) "
+                                    "WHERE id = ?", (room["id"], singer_id))
+                self.db.execute("UPDATE singers SET night_at = ? WHERE id = ?", (room["night_at"], singer_id))
+            # SQLite gives a deleted song's id out again when it was the highest. Screens remember which
+            # songs they've recorded by id, so a new song never gets an old one's.
+            song_id = 1 + max(self._one("SELECT COALESCE(MAX(id), 0) AS n FROM songs")["n"],
+                              self._one("SELECT COALESCE(MAX(CAST(value AS INTEGER)), 0) AS n FROM settings WHERE key = ?",
+                                        LAST_SONG_KEY)["n"])
+            self.db.execute("INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT (key) "
+                            "DO UPDATE SET value = excluded.value", (LAST_SONG_KEY, str(song_id)))
+            self.db.execute(
+                "INSERT INTO songs (id, room_id, singer_id, title, artist, video_id, media, position, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (song_id, room["id"], singer_id, title, artist, video_id, media, position, time.time()))
+        return {"id": song_id}
 
     def _queued_song(self, code: str, song_id: int) -> sqlite3.Row:
         song = self._one("SELECT * FROM songs WHERE id = ? AND room_id = ? AND status = 'queued'",

@@ -1,3 +1,4 @@
+import pytest
 from fastapi.testclient import TestClient
 
 from karaqueue import store as store_module
@@ -35,6 +36,9 @@ def test_a_guest_account_finds_its_spot_from_a_new_phone_and_in_other_rooms():
     # The same account in another room is a new singer there.
     there = client.post(f"/api/rooms/{saturday['code']}/singers", json={"guest": other["token"]}).json()
     assert there["singer_id"] != joined["singer_id"]
+    # The home page finds your place in line by singer, since a spot can go by another name than its account.
+    rooms = client.get("/api/guests/me", headers=bearer(other["token"])).json()["rooms"]
+    assert {r["code"]: r["singer_id"] for r in rooms} == {friday["code"]: joined["singer_id"], saturday["code"]: there["singer_id"]}
 
     # Signing out ends that session only; a made-up one doesn't join.
     client.delete("/api/guests/me", headers=bearer(other["token"]))
@@ -217,3 +221,44 @@ def test_a_room_with_its_own_accounts_and_new_nights():
     with client.websocket_connect(f"/ws/{code}") as ws:
         assert client.get(f"/api/rooms/{code}").json()["rotation"][0]["queued"] == 0
         assert ws.receive_json() == {"type": "update"}  # open pages hear about it
+
+
+@pytest.mark.parametrize("first", ["next", "song", "remove", "options", "pause"])
+def test_a_tap_on_a_page_left_open_all_week_starts_a_new_night_too(first):
+    db = Store()
+    client = TestClient(create_app(db))
+    room = client.post("/api/rooms", json={"name": "Crew"}).json()
+    code, host = room["code"], bearer(room["host_token"])
+    base = f"/api/rooms/{code}"
+    assert client.put(base + "/options", headers=host, json={"keep": True}).status_code == 200
+    alex = client.post(base + "/singers", json={"name": "Alex"}).json()
+    songs = [client.post(base + "/songs", headers=bearer(alex["token"]), json={"title": f"Last week {n}"}).json()["id"]
+             for n in range(3)]
+    client.post(base + "/next", headers=host)
+    db.db.execute("UPDATE rooms SET touched_at = touched_at - 7 * 86400 WHERE code = ?", (code,))
+    with client.websocket_connect(f"/ws/{code}") as ws:  # its connection stayed up, so it never refetched
+        sent = {"next": lambda: client.post(base + "/next", headers=host, json={"after": songs[0]}),
+                "song": lambda: client.post(base + "/songs", headers=host, json={"title": "Tonight", "singer_id": alex["singer_id"]}),
+                "remove": lambda: client.delete(base + f"/songs/{songs[1]}", headers=host),
+                "options": lambda: client.put(base + "/options", headers=host, json={"gap": 5}),
+                "pause": lambda: client.put(base + "/paused", headers=host, json={"value": True})}[first]()
+        # The song they meant to take out went with last week's queue. The page hears about it all the same.
+        assert sent.status_code == (404 if first == "remove" else 200)
+        assert ws.receive_json() == {"type": "update"}
+    state = client.get(base + "/host", headers=host).json()
+    assert state["night_at"] and state["now_playing"] is None
+    assert [s["title"] for s in state["singers"][0]["songs"]] == (["Tonight"] if first == "song" else [])
+
+
+def test_changing_the_new_night_rules_doesnt_start_one_there_and_then():
+    db = Store()
+    client = TestClient(create_app(db))
+    room = client.post("/api/rooms", json={"name": "Crew"}).json()
+    code, host = room["code"], bearer(room["host_token"])
+    base = f"/api/rooms/{code}"
+    alex = client.post(base + "/singers", json={"name": "Alex"}).json()
+    client.post(base + "/songs", headers=bearer(alex["token"]), json={"title": "Africa"})
+    for change in ({"keep": True}, {"new_night": False}, {"new_night": True}):
+        db.db.execute("UPDATE rooms SET touched_at = touched_at - 7 * 86400 WHERE code = ?", (code,))
+        assert client.put(base + "/options", headers=host, json=change).status_code == 200
+        assert client.get(base).json()["rotation"][0]["queued"] == 1

@@ -17,7 +17,7 @@ import time
 import weakref
 from pathlib import Path
 from typing import List, Optional, Union
-from urllib.parse import quote, urlsplit
+from urllib.parse import quote, unquote, urlsplit
 
 import segno
 from anyio import from_thread
@@ -451,7 +451,8 @@ def create_app(store: Optional[Store] = None) -> FastAPI:
                   "link" if method == "POST" and in_room and parts[3:4] == ["singers"] and parts[5:] == ["link"] else
                   "search" if method == "GET" and in_room and parts[3:] == ["search"] else None)
         if bucket and not limiter.take(bucket, who, scale):
-            return too_many("That's a lot of requests from here. Try again in a few minutes.")
+            slow_down = "That's a lot of requests from here. Try again in a few minutes."
+            return sso_failed(request.query_params.get("target"), slow_down) if parts[0] == "auth" else too_many(slow_down)
         response = await call_next(request)
         wrong_code = getattr(request.state, "wrong_code", None)
         if wrong_code is not None:
@@ -648,7 +649,9 @@ def create_app(store: Optional[Store] = None) -> FastAPI:
 
     def new_night_check(code: str) -> None:
         """A kept room's first visit after a quiet spell starts a new night; open pages refetch.
-        Called from the plain-`def` endpoints, which run in a worker thread."""
+        A page can stay open all week, so the first visit can be a tap: every route that ends in
+        changed(), which marks the room as used, has this as a dependency to run first.
+        Called from plain `def`s, which run in a worker thread."""
         if store.maybe_new_night(code):
             from_thread.run(hub.notify, code.upper())
 
@@ -710,7 +713,7 @@ def create_app(store: Optional[Store] = None) -> FastAPI:
         await hub.notify(code)
         return result if result is not None else {"ok": True}
 
-    @app.post("/api/rooms/{code}/singers")
+    @app.post("/api/rooms/{code}/singers", dependencies=[Depends(new_night_check)])
     async def join(code: str, body: JoinIn, tok: Optional[str] = Depends(token)):
         # The host adding someone by hand signs in as the room's host; a guest doesn't.
         by_host = store.is_host(code, tok)
@@ -742,7 +745,7 @@ def create_app(store: Optional[Store] = None) -> FastAPI:
         link = f"{guest_home(request)}/r/{code.upper()}/host#key={tok}"
         return {"link": link, "qr_svg": segno.make(link).svg_inline(border=2, omitsize=True)}
 
-    @app.post("/api/rooms/{code}/host/reset")
+    @app.post("/api/rooms/{code}/host/reset", dependencies=[Depends(new_night_check)])
     async def reset_host(code: str, tok: Optional[str] = Depends(token)):
         """A new host key for this device; every other host, and every host link, is signed out."""
         fresh = store.reset_host(code, tok)
@@ -792,7 +795,7 @@ def create_app(store: Optional[Store] = None) -> FastAPI:
         store.end_guest_session(tok)
         return {"ok": True}
 
-    @app.post("/api/rooms/{code}/songs")
+    @app.post("/api/rooms/{code}/songs", dependencies=[Depends(new_night_check)])
     async def add_song(code: str, body: SongIn, tok: Optional[str] = Depends(token)):
         # The library lookup can rescan its folders and the fetch checks the downloads folder,
         # either of which can be a slow network share: off the event loop.
@@ -805,33 +808,33 @@ def create_app(store: Optional[Store] = None) -> FastAPI:
             return song
         return await changed(code, await asyncio.to_thread(add))
 
-    @app.delete("/api/rooms/{code}/songs/{song_id}")
+    @app.delete("/api/rooms/{code}/songs/{song_id}", dependencies=[Depends(new_night_check)])
     async def remove_song(code: str, song_id: int, tok: Optional[str] = Depends(token)):
         store.remove_song(code, tok, song_id)
         return await changed(code)
 
-    @app.put("/api/rooms/{code}/singers/{singer_id}/songs")
+    @app.put("/api/rooms/{code}/singers/{singer_id}/songs", dependencies=[Depends(new_night_check)])
     async def reorder_songs(code: str, singer_id: int, body: OrderIn, tok: Optional[str] = Depends(token)):
         store.reorder_songs(code, tok, singer_id, body.order)
         return await changed(code)
 
-    @app.put("/api/rooms/{code}/rotation")
+    @app.put("/api/rooms/{code}/rotation", dependencies=[Depends(new_night_check)])
     async def reorder_rotation(code: str, body: OrderIn, tok: Optional[str] = Depends(token)):
         store.reorder_rotation(code, tok, body.order)
         return await changed(code)
 
-    @app.put("/api/rooms/{code}/singers/{singer_id}/hidden")
+    @app.put("/api/rooms/{code}/singers/{singer_id}/hidden", dependencies=[Depends(new_night_check)])
     async def hide(code: str, singer_id: int, body: FlagIn, tok: Optional[str] = Depends(token)):
         store.set_hidden(code, tok, singer_id, body.value)
         return await changed(code)
 
-    @app.delete("/api/rooms/{code}/singers/{singer_id}")
+    @app.delete("/api/rooms/{code}/singers/{singer_id}", dependencies=[Depends(new_night_check)])
     async def remove_singer(code: str, singer_id: int, tok: Optional[str] = Depends(token)):
         for name in store.remove_singer(code, tok, singer_id):
             drop_recording(name)
         return await changed(code)
 
-    @app.put("/api/rooms/{code}/paused")
+    @app.put("/api/rooms/{code}/paused", dependencies=[Depends(new_night_check)])
     async def pause(code: str, body: FlagIn, tok: Optional[str] = Depends(token)):
         store.set_paused(code, tok, body.value)
         return await changed(code)
@@ -840,6 +843,9 @@ def create_app(store: Optional[Store] = None) -> FastAPI:
     async def room_options(code: str, body: OptionsIn, tok: Optional[str] = Depends(token)):
         changes = body.model_dump(exclude_unset=True)
         store.set_options(code, tok, changes)
+        # Not when this is the host deciding about new nights: that shouldn't clear the queue there and then.
+        if not {"keep", "new_night", "new_night_hours"} & set(changes):
+            store.maybe_new_night(code)  # changed() tells open pages
         if "sound" in changes:
             await hub.send_sound(code)
         return await changed(code)
@@ -861,7 +867,7 @@ def create_app(store: Optional[Store] = None) -> FastAPI:
         store.new_night(code, tok)
         return await changed(code)
 
-    @app.post("/api/rooms/{code}/next")
+    @app.post("/api/rooms/{code}/next", dependencies=[Depends(new_night_check)])
     async def next_song(code: str, body: Optional[NextIn] = None, tok: Optional[str] = Depends(token)):
         store.next(code, tok, after=body.after if body else None)
         return await changed(code)
@@ -925,7 +931,7 @@ def create_app(store: Optional[Store] = None) -> FastAPI:
             raise Error("Recording isn't set up on this server.", 404)
         return recordings_dir()
 
-    @app.post("/api/rooms/{code}/recordings")
+    @app.post("/api/rooms/{code}/recordings", dependencies=[Depends(new_night_check)])
     async def upload_recording(code: str, request: Request, display: str, song: int,
                                x_upload: str = Header("")):
         folder = recordings_on()
@@ -985,7 +991,7 @@ def create_app(store: Optional[Store] = None) -> FastAPI:
         name = store.recording_file(code, tok, recording_id)
         return FileResponse(folder / name, filename="KaraQueue " + Path(name).name)
 
-    @app.delete("/api/rooms/{code}/recordings/{recording_id}")
+    @app.delete("/api/rooms/{code}/recordings/{recording_id}", dependencies=[Depends(new_night_check)])
     async def remove_recording(code: str, recording_id: int, tok: Optional[str] = Depends(token)):
         recordings_on()
         drop_recording(store.remove_recording(code, tok, recording_id))
@@ -1009,6 +1015,16 @@ def create_app(store: Optional[Store] = None) -> FastAPI:
 
     # -- the admin page: settings for the whole server ---------------------------
 
+    def sso_failed(target: Optional[str], reason: str) -> RedirectResponse:
+        """Signing in with SSO is a page load, not an API call, so a failure goes back to the page it
+        started from. That page asks /auth/oidc/session how it went and shows the reason."""
+        response = RedirectResponse(("/admin" if target == "admin" else "/") + "#oidc=1", status_code=303)
+        # The "!" tells it from a session token, which never has one.
+        response.set_cookie(OIDC_SESSION_COOKIE, "!" + quote(reason, safe=""), max_age=60, httponly=True,
+                            samesite="strict", path="/auth/oidc")
+        response.headers["Cache-Control"] = "no-store"
+        return response
+
     @app.get("/auth/oidc/start", include_in_schema=False)
     def oidc_start(request: Request, target: str = "home"):
         if not oidc.enabled():
@@ -1017,7 +1033,10 @@ def create_app(store: Optional[Store] = None) -> FastAPI:
             raise Error("Choose the home or admin page", 400)
         home = cfg.get("public_url") or str(request.base_url).rstrip("/")
         uri = home + "/auth/oidc/callback"
-        location, browser = oidc.start(uri, target)
+        try:
+            location, browser = oidc.start(uri, target)
+        except Error as exc:
+            return sso_failed(target, str(exc))
         response = RedirectResponse(location, status_code=303)
         response.set_cookie(OIDC_COOKIE, browser, max_age=OIDC_SECONDS, httponly=True,
                             secure=uri.startswith("https://"), samesite="lax", path="/auth/oidc")
@@ -1026,9 +1045,15 @@ def create_app(store: Optional[Store] = None) -> FastAPI:
         return response
 
     @app.get("/auth/oidc/callback", include_in_schema=False)
-    def oidc_callback(request: Request, state: str = "", code: str = ""):
-        issuer, subject, name, role, target = oidc.finish(state, request.cookies.get(OIDC_COOKIE, ""), code)
-        user_id = store.oidc_user(issuer, subject, name, role, hash_password(secrets.token_urlsafe(32)))
+    def oidc_callback(request: Request, state: str = "", code: str = "", error: str = ""):
+        if not oidc.enabled():
+            raise Error("SSO isn't enabled on this server", 404)
+        target = oidc.target(state)
+        try:
+            issuer, subject, name, role = oidc.finish(state, request.cookies.get(OIDC_COOKIE, ""), code, error)
+            user_id = store.oidc_user(issuer, subject, name, role, hash_password(secrets.token_urlsafe(32)))
+        except Error as exc:
+            return sso_failed(target, str(exc))
         tok = store.start_staff_session(user_id, device(request.headers.get("user-agent", "")))
         # A short-lived, browser-bound handoff, not a token in a URL. The page moves it into the
         # same local storage used by password sign-in. A made-up fragment can't sign anyone in.
@@ -1048,9 +1073,13 @@ def create_app(store: Optional[Store] = None) -> FastAPI:
         # A custom header forbids cross-site forms and fetches (there is no CORS grant).
         if request.headers.get("X-KaraQueue-OIDC") != "1":
             raise Error("Start signing in again", 403)
-        tok = request.cookies.get(OIDC_SESSION_COOKIE)
-        who = cfg.require(tok, role="host")
-        response = JSONResponse({"token": tok, **who}, headers={"Cache-Control": "no-store"})
+        tok = request.cookies.get(OIDC_SESSION_COOKIE, "")
+        if tok.startswith("!"):  # from sso_failed
+            response = JSONResponse({"detail": unquote(tok[1:])}, status_code=401)
+        else:
+            who = cfg.require(tok, role="host")
+            response = JSONResponse({"token": tok, **who})
+        response.headers["Cache-Control"] = "no-store"
         response.delete_cookie(OIDC_SESSION_COOKIE, path="/auth/oidc")
         return response
 

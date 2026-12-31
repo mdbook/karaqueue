@@ -260,7 +260,7 @@
   // A host link carries the key in the #fragment, which never reaches the server or its logs.
   const fromLink = new URLSearchParams(location.hash.slice(1)).get("key");
   if (fromLink) {
-    keys.set(code, { role: "host", token: fromLink });
+    saveHostKey(code, { token: fromLink });
     history.replaceState(null, "", location.pathname);
   }
   const base = "/rooms/" + code;
@@ -307,10 +307,12 @@
   // ---- The show and the singers ----
   let resetting = false;  // our own Reset host links is on its way back with a new key
   const hostKey = () => (keys.get(code) || {}).token;
+  let asks = 0, shown = 0;
   const refresh = act(async () => {
-    const used = hostKey();
+    const used = hostKey(), mine = ++asks;
+    let answer;
     try {
-      state = await api("GET", base + "/host");
+      answer = await api("GET", base + "/host");
     } catch (e) {
       if (deleted) return;  // our own Delete room is already heading home
       if (e.status === 401 && resetting) return;  // it refreshes when it's done
@@ -318,6 +320,9 @@
       if (e.status === 401 || e.status === 403 || e.status === 404) { location.href = "/r/" + code; return; }
       throw e;
     }
+    if (mine < shown) return;  // answers can cross on the way, and a newer one is on the page
+    shown = mine;
+    state = answer;
     document.title = "Host: " + state.name + " | KaraQueue";
     $("room-name").textContent = state.name;
     $("room-code").textContent = state.code;
@@ -503,7 +508,7 @@
     qr.innerHTML = res.qr_svg; // Server-generated QR markup.
     $("move-heading").textContent = "Sign in " + s.name + "'s phone";
     show("move-body", h("p", { class: "muted small" }, "Have " + s.name + " scan this. It works once, for " + res.minutes + " minutes, and puts them back on their spot with their songs."), qr,
-      h("button", { type: "button", class: "ghost small", onclick: act(async () => { await navigator.clipboard.writeText(res.link); flash("Copied. Send it to " + s.name + " only.", "ok"); }) }, "Copy link"));
+      h("button", { type: "button", class: "ghost small", onclick: act(async () => { await copyText(res.link); flash("Copied. Send it to " + s.name + " only.", "ok"); }) }, "Copy link"));
     $("move-dialog").showModal();
   }
 
