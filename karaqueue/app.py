@@ -408,6 +408,13 @@ def create_app(store: Optional[Store] = None) -> FastAPI:
         except (Error, UnicodeError):  # a token that isn't even text is just a wrong one
             return False
 
+    def let_in(code: str, display_id: str, key: str) -> bool:
+        """Whether this is a screen the host let in to the room."""
+        try:
+            return store.screen(code, display_id, key) is not None
+        except (Error, UnicodeError):
+            return False
+
     def account_room(room: Optional[str], request: Request, tok: Optional[str]) -> Optional[int]:
         """Where a guest account lives. The room code is in the body here, out of rate_limits'
         sight, so the wrong code limit is checked in this one place instead."""
@@ -429,11 +436,14 @@ def create_app(store: Optional[Store] = None) -> FastAPI:
         scale, who, method = cfg.get("rate_limit"), address(request), request.method
         parts = request.url.path.strip("/").split("/")
         in_room = parts[:2] == ["api", "rooms"] and len(parts) > 2
-        # Past the cap, only people already signed in to the room get through, so a party sharing
-        # one address isn't locked out by a few guests' typos (each wrong code counts once).
-        if in_room and limiter.full("miss", who, scale) and not await asyncio.to_thread(
-                signed_in, parts[2], token(request.headers.get("authorization", ""))):
-            return too_many(TOO_MANY_CODES)
+        # Past the cap, only people already signed in to the room and the screens its host let in get
+        # through, so a party sharing one address isn't locked out by a few guests' typos (each wrong
+        # code counts once).
+        if in_room and limiter.full("miss", who, scale):
+            sent = request.headers
+            if not (await asyncio.to_thread(signed_in, parts[2], token(sent.get("authorization", "")))
+                    or await asyncio.to_thread(let_in, parts[2], sent.get("x-screen", ""), sent.get("x-screen-key", ""))):
+                return too_many(TOO_MANY_CODES)
         bucket = ("create" if method == "POST" and parts == ["api", "rooms"] else
                   "join" if method == "POST" and in_room and parts[3:] == ["singers"] else
                   "account" if method == "POST" and parts == ["api", "guests"] else
@@ -1523,12 +1533,7 @@ def create_app(store: Optional[Store] = None) -> FastAPI:
         if any(isinstance(tok, str) and signed_in(code, tok) for tok in (message.get("token"), message.get("host"))):
             return True
         display, key = message.get("display"), message.get("key")
-        if not isinstance(display, dict) or not isinstance(key, str):
-            return False
-        try:
-            return store.screen(code, str(display.get("id", "")), key) is not None
-        except (Error, UnicodeError):
-            return False
+        return isinstance(display, dict) and isinstance(key, str) and let_in(code, str(display.get("id", "")), key)
 
     async def proof(ws: WebSocket, code: str) -> Optional[dict]:
         """The first message showing the socket belongs in the room, or None. A room that doesn't

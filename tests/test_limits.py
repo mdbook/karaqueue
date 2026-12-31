@@ -119,6 +119,21 @@ def test_past_the_limit_the_rooms_own_phones_and_screens_keep_their_sockets():
         assert ws.receive_json()["type"] == "waiting"
 
 
+def test_past_the_limit_a_screen_the_host_let_in_still_loads_the_room():
+    app = create_app(Store())
+    client = TestClient(app)
+    code = client.post("/api/rooms", json={"name": "Friday"}).json()["code"]
+    other = client.post("/api/rooms", json={"name": "Saturday"}).json()["code"]
+    screen = {"X-Screen": "tv-1234abcd", "X-Screen-Key": app.state.hub.store.pair_screen(code, "tv-1234abcd")}
+    use_up_guesses(app, client)
+    assert client.get(f"/api/rooms/{code}", headers=screen).status_code == 200  # the next song reaches the TV
+    assert client.get(f"/api/rooms/{code}/join-info", headers=screen).status_code == 200
+    # A wrong screen, a wrong key or another room answers the same as a room that doesn't exist.
+    for tried, headers in ((code, {**screen, "X-Screen": "tv-9999abcd"}), (code, {**screen, "X-Screen-Key": "made-up"}),
+                           (code, {"X-Screen": "tv-1234abcd"}), (other, screen), ("NOPE9", screen)):
+        assert client.get(f"/api/rooms/{tried}", headers=headers).status_code == 429
+
+
 def test_unknown_room_socket_is_told_so():
     client = TestClient(create_app(Store()))
     assert closed_with(client, "NOPE") == 4404  # so the page stops reconnecting

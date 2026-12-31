@@ -310,7 +310,7 @@ const ticks = [], setInterval = (fn) => ticks.push(fn);
 const waits = [], setTimeout = (fn, ms) => waits.push(ms); // no wait ever runs out by itself here
 const settle = () => new Promise((r) => setImmediate(r));
 const act = (fn) => async (...args) => { try { await fn(...args); } catch (e) { flashes.push(e.message); } };
-const flash = (text) => flashes.push(text), keys = { get: () => me };
+const flash = (text) => flashes.push(text), keys = { get: () => me }, roomHeaders = () => ({});
 const send = (msg) => { if (online) sent.push(msg); };
 const api = async (method, path, body) => {
   if (method === "GET") return server;
@@ -345,7 +345,7 @@ const render = () => {}, showStuck = () => {}, syncVideo = async () => {}, roomG
   assert.equal(sent.length, 2);
 
   // A screen in the host's own browser does the same over the API.
-  me = { role: "host" };
+  me = { role: "host", token: "first" };
   loadedSong = 8;
   online = false;
   await finished();
@@ -356,12 +356,19 @@ const render = () => {}, showStuck = () => {}, syncVideo = async () => {}, roomG
   onWelcome({ upload: "new-key" });
   await settle();
   assert.deepEqual(posts, [8]);
-  refusal = 403; // refused for good: said once, not every five seconds
+  // Its host key is refused (the host links were reset): it says so as a screen, which counts once the
+  // host has let it in, and leaves the dead key alone. A new host key works again.
+  refusal = 403; sent = [];
   await finished();
   refusal = null;
   ticks.forEach((tick) => tick());
   await settle();
   assert.deepEqual(posts, [8]);
+  assert.deepEqual(sent, [{ type: "ended", song: 8 }, { type: "ended", song: 8 }]);
+  me = { role: "host", token: "second" };
+  ticks.forEach((tick) => tick());
+  await settle();
+  assert.deepEqual(posts, [8, 8]);
 
   // A recording: offline, then the old key, then a server error, then saved with the new key.
   const take = () => ({ song: 7, chunks: ["sound"] });

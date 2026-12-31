@@ -13,6 +13,8 @@ const keys = {
 // The saved key api() sends. A browser hosting a room can sing in it too, so the singer
 // page keeps its key in a slot of its own then (room.html sets this).
 let keySlot = code;
+// Headers a page adds to every call about the room. A screen says which one it is here (screen.html).
+let roomHeaders = () => ({});
 
 // The callback leaves only a marker in the URL. A short-lived HttpOnly cookie binds the
 // handoff to this browser, so copying a link can't sign another browser into your account.
@@ -30,7 +32,7 @@ async function receiveOIDC() {
 
 async function api(method, path, body) {
   const saved = keys.get(keySlot);
-  const headers = { "Content-Type": "application/json" };
+  const headers = { "Content-Type": "application/json", ...roomHeaders() };
   if (saved) headers.Authorization = "Bearer " + saved.token;
   let res;
   try {

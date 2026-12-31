@@ -124,6 +124,12 @@
   // sound screen, or a screen opened on the host's laptop), or with the key the host gave it
   // when they let it in. Otherwise it waits, showing a code, until the host lets it in.
   const screenKey = "kq:screen:" + code + ":" + displayId;
+  // The key goes along with every request too. Without it, guests' wrong room codes on this Wi-Fi
+  // could cut the screen off from the room in the middle of the show.
+  roomHeaders = () => {
+    const key = localStorage.getItem(screenKey);
+    return key ? { "X-Screen": displayId, "X-Screen-Key": key } : {};
+  };
   const hello = () => {
     const mine = keys.get(code);
     const { record, ...about } = display; // recording is the host's call, not the screen's
@@ -553,7 +559,7 @@
       try {
         const res = await fetch("/api/rooms/" + code + "/recordings" + query, {
           method: "POST",
-          headers: { "Content-Type": recType.split(";")[0], "X-Upload": uploadKey || "" },
+          headers: { ...roomHeaders(), "Content-Type": recType.split(";")[0], "X-Upload": uploadKey || "" },
           body, signal: take.abort.signal,
         });
         if (res.ok) break;
@@ -865,13 +871,17 @@
   // That also makes it safe to say again, so it's kept until the show has moved on: with the
   // connection down at the end of a song, it goes out once the screen is back.
   let endedSong = null;
+  let deadKey; // a host key the server refused
   async function moveOn() {
     if (endedSong === null) return;
     const song = endedSong, me = keys.get(code);
-    if (!me || me.role !== "host") return send({ type: "ended", song }); // refresh() sees the show move on
+    if (!me || me.role !== "host" || deadKey === me.token) return send({ type: "ended", song }); // refresh() sees the show move on
     try {
       await api("POST", "/rooms/" + code + "/next", { after: song });
     } catch (e) {
+      // The host links were reset, or the owner signed out. The host may have let this screen in by its
+      // code since, so from here on it speaks as a screen.
+      if (e.status === 401 || e.status === 403) { deadKey = me.token; return moveOn(); }
       if (e.status >= 400 && e.status < 500 && e.status !== 429 && endedSong === song) endedSong = null; // refused for good
       throw e;
     }
@@ -1032,13 +1042,16 @@
     }
   }
 
-  // While the server fetches the song that's on, check back every few seconds for the file.
+  // While the server fetches the song that's on, check back every few seconds for the file. Turned away or
+  // failed while the socket is up, nothing else would make the screen ask again, so it does so itself.
   let gettingTimer = null;
   const refresh = act(async () => {
     try {
       state = await api("GET", "/rooms/" + code);
     } catch (e) {
       if (e.status === 404) return roomGone();
+      clearTimeout(gettingTimer);
+      if (sock && sock.readyState === 1) gettingTimer = setTimeout(refresh, 10000); // otherwise reconnecting does it
       throw e;
     }
     if (!state.now_playing || state.now_playing.id !== endedSong) endedSong = null; // the show moved on
@@ -1059,7 +1072,7 @@
     $("gone").hidden = false;
   }
 
-  fetch("/api/rooms/" + code + "/join-info").then((r) => r.ok ? r.json() : null).then((info) => {
+  fetch("/api/rooms/" + code + "/join-info", { headers: roomHeaders() }).then((r) => r.ok ? r.json() : null).then((info) => {
     if (!info) return;
     $("join-url").textContent = info.home.replace(/^https?:\/\//, "");
     $("qr").innerHTML = info.qr_svg; // server-generated SVG, no user text in it
