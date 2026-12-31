@@ -127,6 +127,14 @@ function live(refresh, opts = {}) {
   document.addEventListener("visibilitychange", wake);
   refresh();
   connect();
+  // Hangs up for good, for a page that has nothing left to do here.
+  return () => {
+    gone = true;
+    clearTimeout(retry);
+    sock.onopen = sock.onmessage = sock.onclose = null;
+    sock.close();
+    status(false);
+  };
 }
 
 // Tiny DOM builder so user text always goes in as text, never as HTML.
@@ -145,6 +153,21 @@ function h(tag, attrs, ...children) {
 // Text that can play the karaoke wipe (see .wipe in style.css). Add "sung" to the class to show it filled.
 function wipeText(tag, cls, text) {
   return h(tag, { class: cls + " wipe", "data-text": text }, text);
+}
+
+// A song picked from the library takes its file along, whatever gets typed after that. So the form says
+// so in `box`, with a button to let go of it. Emptying the title lets go of it too.
+function pickedFile(box, title) {
+  let media = null;
+  const set = (file, name) => {
+    media = file || null;
+    box.hidden = !media;
+    box.replaceChildren();
+    if (media) box.append(h("span", { class: "grow" }, "From the library: " + name),
+      h("button", { type: "button", class: "ghost small", "aria-label": "Don't use " + name + " from the library", onclick: () => { set(null); title.focus(); } }, "Remove"));
+  };
+  title.addEventListener("input", () => { if (!title.value.trim()) set(null); });
+  return { set, get media() { return media; } };
 }
 
 function show(id, ...children) {

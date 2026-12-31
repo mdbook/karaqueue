@@ -86,6 +86,50 @@ def test_the_host_adds_a_singer_and_signs_their_phone_in_with_a_one_time_code(mo
     assert client.post(f"/api/rooms/{code}/claim", json={"claim": late}).status_code == 403
 
 
+@pytest.mark.parametrize("on", [None, "old", "new"])
+def test_tying_a_second_spot_to_an_account_makes_one_of_both(on):
+    store = Store()
+    room = store.create_room("Friday")
+    code, host = room["code"], room["host_token"]
+    guest = store.guest(store.add_guest("Alex", "long enough"))
+    first = store.join(code, "", guest=guest)
+    kim = store.join(code, "Kim")
+    second = store.join(code, "Alex M")
+    dee = store.join(code, "Dee")
+    songs = []
+    for spot, titles in ((first, ("Old 1", "Old 2")), (kim, ("Kim 1",)), (second, ("New 1", "New 2")), (dee, ("Dee 1",))):
+        songs += [store.add_song(code, spot["token"], t, "x")["id"] for t in titles]
+    for _ in range({None: 0, "old": 1, "new": 3}[on]):
+        store.next(code, host)
+    if on:
+        playing = store.state(code)["now_playing"]["id"]
+        store.add_recording(code, playing, "take.webm", 10)
+
+    tied = store.join(code, "", guest=guest, token=second["token"])
+    assert tied["name"] == "Alex"
+    for token in (first["token"], second["token"], tied["token"]):  # every phone is on the one spot
+        me = store.me(code, token)
+        assert (me["id"], me["name"], me["account"]) == (tied["singer_id"], "Alex", True)
+    # Nothing lost, nothing twice.
+    state = store.host_state(code, host)
+    left = [s["id"] for singer in state["singers"] for s in singer["songs"]]
+    sung = {None: 0, "old": 1, "new": 3}[on]
+    assert len(left) == len(set(left)) == len(songs) - sung
+    assert sorted(s["name"] for s in state["singers"]) == ["Alex", "Dee", "Kim"]
+    assert [s["title"] for s in store.me(code, tied["token"])["songs"]] == {
+        None: ["New 1", "New 2", "Old 1", "Old 2"], "old": ["New 1", "New 2", "Old 2"], "new": ["New 2", "Old 2"]}[on]
+    if on:
+        assert state["now_playing"]["id"] == playing and state["now_playing"]["singer"] == "Alex"
+        assert [r["singer"] for r in store.recordings(code, host)] == ["Alex"]
+    # And the turn goes on: whoever just sang waits for the others.
+    singers = []
+    while store.state(code)["up_next"]:
+        store.next(code, host)
+        singers.append(store.state(code)["now_playing"]["singer"])
+    assert singers == {None: ["Kim", "Alex", "Dee", "Alex", "Alex", "Alex"], "old": ["Kim", "Dee", "Alex", "Alex", "Alex"],
+                       "new": ["Dee", "Alex", "Alex"]}[on]
+
+
 def test_a_code_never_signs_in_as_someone_else_after_the_singer_is_removed():
     client = TestClient(create_app(Store()))
     room = client.post("/api/rooms", json={"name": "Friday"}).json()

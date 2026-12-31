@@ -347,6 +347,13 @@ class Store:
         return self.db.execute(
             "SELECT * FROM singers WHERE room_id = ? ORDER BY position", (room_id,)).fetchall()
 
+    def _turns(self, room: sqlite3.Row) -> list:
+        """Every singer in the order they get their turn from here: from whoever comes after the last one."""
+        singers = self._rotation(room["id"])
+        ids = [s["id"] for s in singers]
+        start = ids.index(room["last_singer_id"]) + 1 if room["last_singer_id"] in ids else 0
+        return singers[start:] + singers[:start]
+
     def _queued(self, singer_id: int) -> list:
         return self.db.execute(
             "SELECT * FROM songs WHERE singer_id = ? AND status = 'queued' ORDER BY position",
@@ -354,10 +361,7 @@ class Store:
 
     def _pick_next(self, room: sqlite3.Row) -> Optional[sqlite3.Row]:
         """First queued song of the next visible singer after whoever sang last."""
-        singers = self._rotation(room["id"])
-        ids = [s["id"] for s in singers]
-        start = ids.index(room["last_singer_id"]) + 1 if room["last_singer_id"] in ids else 0
-        for singer in singers[start:] + singers[:start]:
+        for singer in self._turns(room):
             if singer["hidden"]:
                 continue
             queued = self._queued(singer["id"])
@@ -537,7 +541,9 @@ class Store:
             return {"code": room["code"], "name": room["name"], "paused": bool(room["paused"]),
                     "touched_at": room["touched_at"] or room["created_at"], "night_at": room["night_at"],
                     "own_accounts": bool(room["own_accounts"]), "now_playing": current, "up_next": up_next,
-                    "rotation": rotation, "options": options}
+                    "rotation": rotation, "options": options,
+                    # The rotation goes round. This singer's turn comes first from here.
+                    "turn": next((s["id"] for s in self._turns(room) if not s["hidden"]), None)}
 
     def queued_videos(self, code: str) -> list:
         """YouTube ids of every song still waiting in the room, in the order they will be sung (the
@@ -545,10 +551,7 @@ class Store:
         server can fetch the one that plays next first."""
         with self.lock:
             room = self._room(code)
-            singers = self._rotation(room["id"])
-            ids = [s["id"] for s in singers]
-            start = ids.index(room["last_singer_id"]) + 1 if room["last_singer_id"] in ids else 0
-            singers = singers[start:] + singers[:start]
+            singers = self._turns(room)
             lists = [[r["video_id"] for r in self._queued(s["id"])] for s in singers if not s["hidden"]]
             lists += [[r["video_id"] for r in self._queued(s["id"])] for s in singers if s["hidden"]]
             order = []
@@ -557,7 +560,7 @@ class Store:
             return [v for v in order if v]
 
     def host_state(self, code: str, token: Optional[str]) -> dict:
-        """Everything, including every singer's full list and hidden singers."""
+        """Everything, including every singer's full list and hidden singers, in the order they sing."""
         with self.lock:
             self.require_host(code, token)
             room = self._room(code)
@@ -567,7 +570,7 @@ class Store:
             data["singers"] = [
                 {"id": s["id"], "name": s["name"], "hidden": bool(s["hidden"]),
                  "songs": [self._song(r) for r in self._queued(s["id"])]}
-                for s in self._rotation(room["id"])]
+                for s in self._turns(room)]
             return data
 
     def set_paused(self, code: str, token: Optional[str], paused: bool) -> None:
@@ -1090,7 +1093,8 @@ class Store:
              token: Optional[str] = None) -> dict:
         """A guest joins, or the host adds someone by hand (past the room's guest limit). A
         guest with an account joins under its name, and joining again finds their old spot.
-        Signing in on a phone that's already in the room (`token`) ties that spot to the account."""
+        Signing in on a phone that's already in the room (`token`) ties that spot to the account.
+        If the account has a spot here from before, the two become one."""
         if guest:
             name = guest["name"]
         name = _clean(name, "Name", self.name_limit)
@@ -1101,14 +1105,15 @@ class Store:
                             else "That account only works in the room it was made in. Join without it, or sign out.", 403)
             if guest:
                 mine = self._one("SELECT id, name FROM singers WHERE room_id = ? AND guest_id = ?", room["id"], guest["id"])
-                if not mine and token:
+                if token:
                     try:
                         role, singer_id = self.auth(code, token)
                     except Error:
                         role = None
-                    if role == "singer" and self.db.execute(
-                            "UPDATE singers SET guest_id = ? WHERE id = ? AND guest_id IS NULL",
-                            (guest["id"], singer_id)).rowcount:
+                    if role == "singer" and self._one("SELECT 1 FROM singers WHERE id = ? AND guest_id IS NULL", singer_id):
+                        if mine:
+                            self._merge(room, mine["id"], singer_id)
+                        self.db.execute("UPDATE singers SET guest_id = ? WHERE id = ?", (guest["id"], singer_id))
                         mine = self._one("SELECT id, name FROM singers WHERE id = ?", singer_id)
                 if mine:
                     return {"singer_id": mine["id"], "name": mine["name"], "token": self._device(mine["id"])}
@@ -1126,6 +1131,23 @@ class Store:
                 (room["id"], name, _hash(secrets.token_urlsafe(32)), last + 1, guest["id"] if guest else None))
             # Someone the host adds signs their phone in later, with a "this is me" code.
             return {"singer_id": cur.lastrowid, "name": name, "token": None if by_host else self._device(cur.lastrowid)}
+
+    def _merge(self, room: sqlite3.Row, old_id: int, singer_id: int) -> None:
+        """One person's two spots become one: this phone's, under the old spot's name. The old spot's songs
+        (with their recordings) come after its own, and phones signed in there stay signed in."""
+        old = self._singer(room, old_id)
+        queued = self._queued(singer_id) + self._queued(old_id)
+        self.db.execute("UPDATE songs SET singer_id = ? WHERE singer_id = ?", (singer_id, old_id))
+        for position, song in enumerate(queued):
+            self.db.execute("UPDATE songs SET position = ? WHERE id = ?", (position, song["id"]))
+        self.db.execute("UPDATE singer_tokens SET singer_id = ? WHERE singer_id = ?", (singer_id, old_id))
+        if room["last_singer_id"] == old_id:  # they just sang there, so their turn stays used up
+            self.db.execute("UPDATE rooms SET last_singer_id = ? WHERE id = ?", (singer_id, room["id"]))
+            self.db.execute("UPDATE singers SET position = ?, hidden = ?, night_at = ? WHERE id = ?",
+                            (old["position"], old["hidden"], old["night_at"], singer_id))
+        self._drop_claims(singer_ids=[old_id])
+        self.db.execute("DELETE FROM singers WHERE id = ?", (old_id,))
+        self.db.execute("UPDATE singers SET name = ? WHERE id = ?", (old["name"], singer_id))
 
     def claim_link(self, code: str, token: Optional[str], singer_id: int) -> str:
         """A one-time code that signs another phone in as this singer, for the host or the
@@ -1161,9 +1183,20 @@ class Store:
                     "songs": [self._song(r) for r in self._queued(singer_id)]}
 
     def reorder_rotation(self, code: str, token: Optional[str], order: list) -> None:
+        """`order` is the order they sing from here, as host_state() lists them."""
         with self.lock, self.db:
             self.require_host(code, token)
-            self._reorder("singers", self._rotation(self._room(code)["id"]), order)
+            room = self._room(code)
+            turns = [s["id"] for s in self._turns(room)]
+            order = [i for i in dict.fromkeys(order) if i in turns]
+            order += [i for i in turns if i not in order]
+            if room["last_singer_id"] in turns:
+                # The turn moves along: whoever is last in it now counts as the one who sang last. The
+                # rotation keeps its first singer, since someone new joins at its end.
+                self.db.execute("UPDATE rooms SET last_singer_id = ? WHERE id = ?", (order[-1], room["id"]))
+                first = order.index(self._rotation(room["id"])[0]["id"])
+                order = order[first:] + order[:first]
+            self._reorder("singers", self._rotation(room["id"]), order)
 
     def set_hidden(self, code: str, token: Optional[str], singer_id: int, hidden: bool) -> None:
         with self.lock, self.db:

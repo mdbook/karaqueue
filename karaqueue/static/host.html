@@ -217,6 +217,7 @@
             <label class="field"><span class="muted small">Song</span><input id="title" maxlength="120" required autocomplete="off"></label>
             <label class="field"><span class="muted small">Artist</span><input id="artist" maxlength="120" placeholder="Optional" autocomplete="off"></label>
           </div>
+          <div class="picked small" id="picked" role="status" hidden></div>
           <label class="field"><span class="muted small">YouTube link (optional)</span><input id="video" inputmode="url" autocomplete="off"></label>
           <button type="submit">Add song</button>
         </form>
@@ -1453,7 +1454,8 @@
     $("move-dialog").showModal();
   });
   // Library songs play from the server itself, so they come first, like on the guest page.
-  let finding = { library: false, youtube: false }, pickedMedia = null, searches = 0;
+  let finding = { library: false, youtube: false }, searches = 0;
+  const picked = pickedFile($("picked"), $("title"));
   const find = act(async () => {
     const q = $("find-q").value.trim(), button = $("find-go");
     if (!q) return;
@@ -1487,7 +1489,7 @@
     $("title").value = guess.title;
     $("artist").value = guess.artist;
     $("video").value = r.media ? "" : r.video_id;
-    pickedMedia = r.media || null;
+    picked.set(r.media, r.title);
     show("find-results");
     $("add").querySelector("button[type=submit]").focus();
   }
@@ -1495,17 +1497,17 @@
   // Enter in the search box searches instead of adding whatever's in the form.
   $("find-q").onkeydown = (e) => { if (e.key === "Enter") { e.preventDefault(); find(); } };
   // Typing a YouTube link means they want that instead of the library file they picked.
-  $("video").addEventListener("input", () => { pickedMedia = null; });
+  $("video").addEventListener("input", () => picked.set(null));
   $("add").onsubmit = act(async (e) => {
     e.preventDefault();
     const button = e.target.querySelector("button[type=submit]");
     const title = $("title"), artist = $("artist"), video = $("video");
     button.disabled = true;
     try {
-      await api("POST", base + "/songs", { title: title.value, artist: artist.value, video: video.value, media: pickedMedia, singer_id: Number($("for").value) });
+      await api("POST", base + "/songs", { title: title.value, artist: artist.value, video: video.value, media: picked.media, singer_id: Number($("for").value) });
     } finally { button.disabled = false; }
     title.value = artist.value = video.value = $("find-q").value = "";
-    pickedMedia = null;
+    picked.set(null);
     flash("Song added", "ok");
   });
 

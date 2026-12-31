@@ -27,6 +27,7 @@ MAX_SDP = 9000
 OFF = "Phone mics are off in this room."
 SERVER_OFF = "Phone mics are turned off on this server."
 NOT_YET = "You can use your phone as the mic when you're up next."
+NOT_NOW = "You're not up next anymore, so your mic is off. When you are, you're back on with one tap."
 
 
 class Allowance:
@@ -154,7 +155,7 @@ class PhoneMics:
 
     async def check(self, code: str) -> None:
         """Called whenever a room or its screens change. This is the one place that takes the mic away
-        by itself: phone mics switched off, the singer gone, or their song over. Then it makes sure the
+        by itself: phone mics switched off, the singer gone, or their song over or no longer coming up. Then it makes sure the
         sound goes to the right screen."""
         code = code.upper()
         room = self.rooms.get(code)
@@ -175,6 +176,8 @@ class PhoneMics:
         if room["night"] != now["night"]:  # last night's yes doesn't carry over
             room["night"] = now["night"]
             room["allowed"] = {room["live"]["singer"]} if room["live"] else set()
+            if room["live"]:
+                room["live"]["stays"] = True  # the queue starts empty, so there's no turn to have lost
         room["allowed"] &= now["singers"]
         for singer in [s for s in room["asking"] if s not in now["singers"]]:
             await self._tell(room["asking"].pop(singer, None), "off", detail="The host took you off the list.")
@@ -195,6 +198,8 @@ class PhoneMics:
             await self._end(code, "wrapped")  # the host's yes stays, so their next turn is one tap
         elif live and now["singer"] == live["singer"]:
             live["song"] = now["song"]
+        elif live and not (live["song"] or live["singer"] in now["spots"] or now["anyone"] or live["is_host"] or live["stays"]):
+            await self._end(code, "off", detail=NOT_NOW)  # their turn went away before it came; the yes stays
         await self._aim(code)
 
     async def disconnect(self, code: str, ws) -> None:
@@ -329,7 +334,7 @@ class PhoneMics:
             room["allowed"].discard(old["singer"])
         room["asking"].pop(phone["singer"], None)
         room["allowed"].add(phone["singer"])
-        room["live"] = {**phone, "away": False, "song": None, "screen": None, "screen_ws": None,
+        room["live"] = {**phone, "away": False, "song": None, "stays": False, "screen": None, "screen_ws": None,
                         "link": 1, "sound": Allowance(SOUND_RATE), "signals": Allowance(SIGNAL_RATE),
                         "controls": Allowance(CONTROL_RATE)}
         if old:

@@ -205,7 +205,13 @@
     switch (msg.action) {
       case "play": if (ready) { stopCountdown(); deck.play(); } break;
       case "pause": if (ready) deck.pause(); break;
-      case "restart": if (ready) { stopCountdown(); heard = {}; deck.restart(); doneSong = null; syncRecording(); } break;
+      case "restart": if (ready) {
+        stopCountdown();
+        heard = {};
+        deck.restart();
+        if (savedSong !== loadedSong) doneSong = null; // the server keeps one take per song
+        syncRecording();
+      } break;
       case "seek": if (ready && Number.isFinite(msg.time)) {
         const over = deck.state() === "ended";
         stopCountdown();
@@ -446,6 +452,7 @@
       if (!want()) return applyMic(); // turned off again while the browser was asking
     } else if (!want() && (micState === "on" || micState === "blocked")) {
       if (mic) mic.wired = false; // its devices close below, or with the mixer
+      if (rec) rec.held = true;
       micState = "off";
       report();
     }
@@ -528,9 +535,9 @@
   const REC_TYPES = ["audio/webm;codecs=opus", "audio/ogg;codecs=opus", "audio/mp4"];
   const recType = window.MediaRecorder && REC_TYPES.find((t) => MediaRecorder.isTypeSupported(t));
   const MIN_TAKE_MS = 5000; // shorter than this is a false start, not a performance
-  let uploadKey = null, rec = null, doneSong = null;
-  // The server keeps one take per song. So when the phone in a take goes off with no other mic on, the
-  // mixer stays open until that take is over: the next phone, or the same one, sings into the same take.
+  let uploadKey = null, rec = null, doneSong = null, savedSong = null;
+  // The server keeps one take per song. So when the mic or the phone in a take goes off with no other mic
+  // on, the mixer stays open until that take is over: whoever is on next sings into the same take.
   const held = () => !!rec && rec.held && !following();
 
   function startRecording(songId) {
@@ -580,6 +587,7 @@
     const query = "?display=" + encodeURIComponent(displayId) + "&song=" + take.song;
     const body = new Blob(take.chunks, { type: recType });
     unsaved.add(take);
+    savedSong = take.song;
     for (let wait = 5000, again = false; ; wait = Math.min(wait * 2, 30000), again = true) {
       let status = 0, data = {};
       take.abort = new AbortController();
@@ -1050,8 +1058,7 @@
     if (!all.length) return [h("li", { class: "empty" }, "Nobody has joined yet. Scan the code to be first.")];
     const np = s.now_playing;
     const cur = np ? all.findIndex((x) => x.name === np.singer) : -1;
-    let start = cur + 1;
-    if (cur < 0) start = s.up_next ? Math.max(0, all.findIndex((x) => x.name === s.up_next.singer)) : 0;
+    const start = Math.max(0, all.findIndex((x) => x.id === s.turn));
     const list = all.slice(start).concat(all.slice(0, start));
     let marked = false;
     return list.map((x) => {
@@ -1147,7 +1154,7 @@
       if (sock && sock.readyState === 1) gettingTimer = setTimeout(refresh, 10000); // otherwise reconnecting does it
       throw e;
     }
-    if (mine < shown) return; // answers can cross on the way, and a newer one is on the screen
+    if (mine < shown || removed) return; // answers can cross on the way, and a newer one is on the screen
     shown = mine;
     state = answer;
     if (!state.now_playing || state.now_playing.id !== endedSong) endedSong = null; // the show moved on
@@ -1166,6 +1173,16 @@
     if (rec) stopRecording(false);
     $("gone-code").textContent = code;
     $("gone").hidden = false;
+  }
+  // Taken out by the host. In the host's own browser asking again would let it straight back in.
+  let removed = false;
+  function takenOut() {
+    removed = true;
+    hangUp();
+    clearTimeout(gettingTimer);
+    roomGone();
+    stopMic();
+    $("gone").replaceChildren(h("h1", {}, "The host removed this screen"), h("p", {}, "Reload to use it again."));
   }
 
   fetch("/api/rooms/" + code + "/join-info", { headers: roomHeaders() }).then((r) => r.ok ? r.json() : null).then((info) => {
@@ -1253,7 +1270,7 @@
   body.dataset.layout = display.layout;
   showBadge(6000);
 
-  live(refresh, {
+  const hangUp = live(refresh, {
     steady: !monitor,
     ondata: (pcm) => fromPhone.sound(pcm),
     onopen: (ws) => {
@@ -1274,6 +1291,7 @@
         // The host took this screen out: forget its key and ask to be let in again.
         localStorage.removeItem(screenKey);
         uploadKey = null;
+        if ((keys.get(code) || {}).role === "host") return takenOut();
         onSound({ display: "", leader: "" });
         syncRecording();
         flash("The host removed this screen.");

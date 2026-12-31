@@ -308,7 +308,7 @@ const assert = require("assert/strict");
 const code = "ROOM22", displayId = "tv-1234abcd", recType = "audio/webm;codecs=opus", monitor = false;
 const display = { record: true }, localStorage = { setItem() {} }, screenKey = "test";
 let uploadKey = "old-key", meters = false, rec = null, doneSong = null, loadedSong = 7, gettingTimer = null, asks = 0, shown = 0;
-let state = { now_playing: { id: 7 } }, server = { now_playing: { id: 7 } };
+let state = { now_playing: { id: 7 } }, server = { now_playing: { id: 7 } }, removed = false;
 let online = true, me = null, sent = [], posts = [], refusal = null, answers = [], puts = [], flashes = [];
 const ticks = [], setInterval = (fn) => ticks.push(fn);
 const waits = [], setTimeout = (fn, ms) => waits.push(ms); // no wait ever runs out by itself here
@@ -707,6 +707,35 @@ def test_a_screen_let_in_by_its_code_then_says_which_speakers_and_mics_it_has():
   assert.equal(said("outputs").audio, "ready");
   assert.equal(said("outputs").outputs[0].label, "Soundbar");
   assert.equal(said("outputs").inputs[0].label, "USB mic");
+""")
+
+
+@needs_node
+def test_a_screen_the_host_removes_stops_in_their_own_browser_and_asks_again_elsewhere():
+    on_a_page("""
+  const page = open({ room: room(song(1)) }), tv = open({ room: room(song(1)) });
+  page.run('keys.set(code, { role: "host", token: "HOST" })');
+  for (const one of [page, tv]) { await one.connect({}); await one.wait(5); one.sent.length = 0; }
+  await page.hear({ type: "removed" });
+  await page.wait(120);
+  assert.equal(page.$("gone").hidden, false);
+  assert.equal(page.video.paused, true);
+  assert.deepEqual([page.sent, page.sockets], [[], 1]); // it doesn't let itself back in
+  await tv.hear({ type: "removed" });
+  assert.equal(tv.sent.filter((m) => m.type === "hello").length, 1);
+""")
+
+
+@needs_node
+def test_the_queue_starts_with_whose_turn_it_is():
+    on_a_page("""
+  const page = open({ room: room(null) });
+  await page.connect({});
+  const names = (s) => page.run("(s) => orderRows(s)")(s).map((li) => li.name);
+  page.run('h = (tag, attrs, ...kids) => tag === "li" ? { name: kids[0].text } : { text: kids[0] }');
+  const rotation = ["Ann", "Bo", "Cy"].map((name, i) => ({ id: i + 1, name, queued: 1 }));
+  assert.deepEqual([...names({ rotation, turn: 2, now_playing: { singer: "Ann" }, up_next: { singer: "Bo" } })], ["Bo", "Cy", "Ann"]);
+  assert.deepEqual([...names({ rotation, turn: 3, now_playing: { singer: "Ann" }, up_next: { singer: "Cy" } })], ["Cy", "Ann", "Bo"]);
 """)
 
 

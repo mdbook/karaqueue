@@ -739,6 +739,51 @@ assert.equal(posts.length, 4);
 """)
 
 
+@pytest.mark.parametrize("page", ["room", "host"])
+def test_a_picked_library_song_shows_and_can_be_let_go(page_script, page):
+    client = TestClient(create_app(Store()))
+    room = client.post("/api/rooms", json={"name": "Friday"}).json()
+    code, host = room["code"], bearer(room["host_token"])
+    base = f"/api/rooms/{code}"
+    alex = bearer(client.post(base + "/singers", json={"name": "Alex"}).json()["token"])
+    gets = {path: client.get(path, headers=host).json() for path in
+            ("/api/config", base, base + "/host", base + "/join-info", base + "/displays", base + "/waiting", base + "/phone-mic")}
+    gets[base + "/me"] = client.get(base + "/me", headers=alex).json()
+    gets["/api/config"]["library"] = True
+    form = {"room": "request", "host": "add"}[page]
+    page_script(f"""
+const gets = {json.dumps(gets)}, posts = [], host = {json.dumps(page == "host")};
+const page = await open("{page}.html", "http://party.test/r/{code}" + (host ? "/host" : ""), {{
+  storage: {{ "kq:{code}": JSON.stringify({{ role: host ? "host" : "singer", token: "t" }}) }},
+  serve: async (c) => {{
+    if (c.method === "GET") return [200, gets[c.path] || []];
+    posts.push([c.body.title, c.body.media]);
+    return [200, {{ id: 1 }}];
+  }} }});
+const {{ $ }} = page, type = async (id, text) => {{ $(id).value = text; await $(id).fire("input"); }};
+for (const id of ["request", "add"]) if ($(id)) $(id).scrollIntoView = () => {{}};
+if (!host) page.run("server.library = true; applySearch()");
+const pick = () => page.run((host ? "pickSong" : "pick") + "({{ title: 'Waterlo', artist: 'ABBA', media: 'ABBA - Waterlo.mp4' }})");
+const send = async () => {{ await $("{form}").submit(); await settle(); }};
+pick();
+assert.equal($("picked").hidden, false);
+assert.match($("picked").textContent, /From the library: Waterlo/);
+await type("title", "Waterloo");  // fixing the spelling keeps the file
+await send();
+assert.equal($("picked").hidden, true);
+pick();
+await $("picked").querySelector("button").click();
+assert.equal($("picked").hidden, true);
+await type("title", "Fernando");
+await send();
+pick();
+await type("title", "");
+await type("title", "Chiquitita");
+await send();
+assert.deepEqual(posts, [["Waterloo", "ABBA - Waterlo.mp4"], ["Fernando", null], ["Chiquitita", null]]);
+""")
+
+
 def test_a_double_tap_on_remove_on_the_host_page_takes_one_song(page_script):
     client = TestClient(create_app(Store()))
     room = client.post("/api/rooms", json={"name": "Friday"}).json()

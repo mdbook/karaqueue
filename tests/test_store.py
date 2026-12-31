@@ -68,6 +68,40 @@ def test_hidden_singers_are_skipped(room):
     assert [s["name"] for s in store.state(code)["rotation"]] == ["Sam"]
 
 
+def test_the_host_moves_singers_in_the_order_they_sing(room):
+    store, code, host = room
+    names = ["Alex", "Sam", "Kim", "Dee"]
+    tokens = {n: join(store, code, n) for n in names}
+    for name in names:
+        for title in ("One", "Two"):
+            store.add_song(code, tokens[name], title, "x")
+
+    def listed():
+        return [s["name"] for s in store.host_state(code, host)["singers"]]
+
+    def move(name, to):
+        ids = {s["name"]: s["id"] for s in store.host_state(code, host)["singers"]}
+        order = [n for n in listed() if n != name]
+        order.insert(to, name)
+        store.reorder_rotation(code, host, [ids[n] for n in order])
+        assert listed() == order
+        assert store.state(code)["turn"] == ids[order[0]]
+
+    def sing():
+        store.next(code, host)
+        return store.state(code)["now_playing"]["singer"]
+
+    move("Kim", 0)  # before anyone sang
+    assert sing() == "Kim" and listed() == ["Alex", "Sam", "Dee", "Kim"]
+    assert sing() == "Alex" and listed() == ["Sam", "Dee", "Kim", "Alex"]
+    move("Kim", 0)  # all the way to number 1 is next, not last
+    assert store.state(code)["up_next"] == {"singer": "Kim"}
+    move("Alex", 1)  # the one who's on, too
+    assert listed() == ["Kim", "Alex", "Sam", "Dee"]
+    assert store.state(code)["now_playing"]["singer"] == "Alex"
+    assert [sing() for _ in range(5)] == ["Kim", "Alex", "Sam", "Dee", "Sam"]
+
+
 def test_reorder_keeps_ids_left_out(room):
     store, code, host = room
     alex = join(store, code, "Alex")

@@ -70,6 +70,7 @@
     <form id="request">
       <label for="title">Song title</label><input id="title" placeholder="Song" maxlength="120" autocomplete="off" autocapitalize="words" required>
       <label for="artist">Artist</label><input id="artist" placeholder="Artist (optional)" maxlength="120" autocomplete="off" autocapitalize="words">
+      <div class="picked" id="picked" role="status" hidden></div>
       <label for="video" id="video-label">YouTube link <span class="muted">(optional)</span></label><input id="video" placeholder="YouTube link (optional)" inputmode="url" autocomplete="off">
       <button>Add to my songs</button>
     </form>
@@ -134,7 +135,7 @@
   let me = null;
   let youtube = false, library = false, recordings = false;
   let server = { youtube: false, library: false }; // what /api/config says is set up
-  let pickedMedia = null;        // a library file chosen from search, sent with the request
+  const picked = pickedFile($("picked"), $("title")); // a library file chosen from search, sent with the request
   let lastState = null;
   const seenSongs = new Set();   // so only songs added after the first load animate in
   let firstLoad = true;
@@ -952,14 +953,14 @@
     const title = $("title"), artist = $("artist"), video = $("video");
     button.disabled = true;
     try {
-      await api("POST", "/rooms/" + code + "/songs", { title: title.value, artist: artist.value, video: video.value, media: pickedMedia });
+      await api("POST", "/rooms/" + code + "/songs", { title: title.value, artist: artist.value, video: video.value, media: picked.media });
     } finally {
       button.disabled = false;
     }
     flash("Added " + title.value, "ok");
     setGuestView("songs", true);
     title.value = artist.value = video.value = "";
-    pickedMedia = null;
+    picked.set(null);
     show("results");
     refresh();
   });
@@ -981,6 +982,8 @@
     $("manual-hint").hidden = paused || !(youtube || library);
     $("video").hidden = !allowed.youtube;
     $("video-label").hidden = !allowed.youtube;
+    if (!allowed.youtube) $("video").value = ""; // what the host turned off doesn't go along unseen
+    if (!library) picked.set(null);
     $("q").placeholder = library && youtube ? "Search for a song" : library ? "Search the song library" : "Search YouTube for a karaoke video";
   }
 
@@ -1028,7 +1031,7 @@
       $("title").value = result.title;
       $("artist").value = result.artist;
       $("video").value = "";
-      pickedMedia = result.media;
+      picked.set(result.media, result.title);
     } else {
       pickYouTube(result);
     }
@@ -1040,7 +1043,7 @@
   }
 
   function pickYouTube(result) {
-    pickedMedia = null;
+    picked.set(null);
     const guess = guessSong(result.title);
     $("artist").value = guess.artist;
     $("title").value = guess.title;
@@ -1048,7 +1051,7 @@
   }
 
   // Typing a YouTube link means they want that instead of the library file they picked.
-  $("video").addEventListener("input", () => { pickedMedia = null; });
+  $("video").addEventListener("input", () => picked.set(null));
 
   function setGuestView(view, focus = false) {
     document.body.dataset.guestView = view;

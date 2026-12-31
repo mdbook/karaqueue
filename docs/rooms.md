@@ -35,7 +35,7 @@ When you're up next or singing, Show lyrics on my phone turns your phone into a 
 
 The host page (`/r/<code>/host`) is the control booth:
 
-- **The queue.** Next song, pause requests (guests can still look, they just can't add), and the whole rotation. Move singers earlier or later, skip someone for now (they keep their spot and songs, and come back when you put them back in), or remove them, their songs and their recordings.
+- **The queue.** Next song, pause requests (guests can still look, they just can't add), and the whole rotation, in the order they sing from here. Move singers earlier or later, skip someone for now (they keep their spot and songs, and come back when you put them back in), or remove them, their songs and their recordings.
 - **Add a song for someone.** Search the library or YouTube for a guest and add it to their list, or add a guest by hand for someone without a phone. The host isn't held to the song limit.
 - **Screens & sound.** Every TV, what it shows, where the sound comes from, the mic and recording. Also where you let singers [use their phone as the mic](screens.md#singing-into-a-phone). See [Screens](screens.md).
 - **Room settings.** How many songs each guest can queue, whether guests can use YouTube, the song library, or both, and a pause between songs (0 to 60 seconds): when a song ends, the screens count down "Name is up in 5" before the next song starts. Pressing Next skips the countdown. Restart, Play or a jump back during it plays the same song on instead.
@@ -52,7 +52,7 @@ Phones die, browsers get cleared, people switch to a friend's phone. A guest can
 
 - **From another phone they're signed in on:** Use another phone, at the bottom of their page, shows a QR code that signs the new phone in as them.
 - **From the host:** the menu next to each singer has Sign in their phone, which shows the same kind of code. It works once, for 10 minutes.
-- **With a guest account:** guests can make one from the join page with just a name and a password (no email). It works in every room on the server (or only in that room, if its host made it that way), so signing in and pressing Join as (their name) puts them right back on their spot. A guest who joined first can tie their spot to an account later, from the bottom of their page.
+- **With a guest account:** guests can make one from the join page with just a name and a password (no email). It works in every room on the server (or only in that room, if its host made it that way), so signing in and pressing Join as (their name) puts them right back on their spot. A guest who joined first can tie their spot to an account later, from the bottom of their page. If the account already had a spot in the room, the two become one, with the songs of both.
 
 One singer can be signed in on 5 phones at once. A sixth signs the oldest out.
 

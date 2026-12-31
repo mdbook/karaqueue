@@ -94,7 +94,7 @@ function open(options) {
     performance: { now: () => now },
     setTimeout: (fn, ms) => timer(fn, ms), setInterval: (fn, ms) => timer(fn, ms, true),
     clearTimeout: (id) => timers.delete(id), clearInterval: (id) => timers.delete(id),
-    WebSocket: class { constructor() { ws = this; } send(text) { sent.push(JSON.parse(text)); } },
+    WebSocket: class { constructor() { ws = this; page.sockets = (page.sockets || 0) + 1; } close() { this.readyState = 3; } send(text) { sent.push(JSON.parse(text)); } },
     fetch: async (url) => {
       asked.push(url);
       const res = options.answer && options.answer(url) || (url === "/api/rooms/ROOM22" ? { body: page.room } : { status: 404, body: {} });

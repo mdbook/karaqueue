@@ -271,6 +271,54 @@ def test_removed_singers_ended_rooms_and_new_nights():
     asyncio.run(check())
 
 
+@pytest.mark.parametrize("gone", ["song removed", "skipped", "moved later"])
+def test_the_mic_goes_off_when_their_turn_goes_away_before_it_came(gone):
+    async def check():
+        party = Party()
+        await party.screen()
+        await party.next()  # Sam sings, Priya is up next
+        priya = await party.live("Priya")
+        store, code, host, ids = party.store, party.code, party.host, party.ids
+        if gone == "song removed":
+            store.remove_song(code, party.tokens["Priya"], store.me(code, party.tokens["Priya"])["songs"][0]["id"])
+        elif gone == "skipped":
+            store.set_hidden(code, host, ids["Priya"], True)
+        else:
+            store.reorder_rotation(code, host, [ids["Dee"], ids["Priya"], ids["Sam"]])
+        await party.hub.notify(code)
+        assert party.mics.state(code)["live"] is None
+        assert priya.last() == {"type": "mic", "state": "off", "detail": phonemic.NOT_NOW}
+        # The host's yes stays: up next again, one tap is enough.
+        if gone == "song removed":
+            store.add_song(code, party.tokens["Priya"], "Another", "Artist")
+        elif gone == "skipped":
+            store.set_hidden(code, host, ids["Priya"], False)
+        else:
+            store.reorder_rotation(code, host, [ids["Priya"], ids["Dee"], ids["Sam"]])
+        await party.hub.notify(code)
+        assert (await party.phone("Priya")).last()["state"] == "live"
+
+    asyncio.run(check())
+
+
+@pytest.mark.parametrize("why", ["anyone", "host", "new night"])
+def test_a_mic_that_needs_no_turn_stays_on_without_one(why):
+    async def check():
+        party = Party(**({"phone_mic_who": "anyone"} if why == "anyone" else {}))
+        await party.screen()
+        await party.next()
+        phone = await (party.phone("Priya", host=party.host) if why == "host" else party.live("Priya"))
+        if why == "new night":
+            party.store.new_night(party.code, party.host)
+        else:
+            party.store.set_hidden(party.code, party.host, party.ids["Priya"], True)
+        await party.hub.notify(party.code)
+        await party.hub.notify(party.code)
+        assert phone.last()["state"] == "live" and party.mics.state(party.code)["live"]
+
+    asyncio.run(check())
+
+
 def test_the_sound_follows_the_rooms_sound_screen():
     async def check():
         party = Party()
@@ -739,7 +787,7 @@ run(async () => {
 
 
 @pytest.mark.skipif(not shutil.which("node"), reason="needs node")
-def test_turning_off_the_screens_own_mic_still_ends_the_take_and_a_phone_off_leaves_it_alone():
+def test_turning_off_the_screens_own_mic_or_a_phone_leaves_the_take_in_one_piece():
     run_node(SCREEN + """
 run(async () => {
   display.mic = true;
@@ -747,8 +795,19 @@ run(async () => {
   await phone(true); await phone(false); await phone(true); await phone(false);
   assert.deepEqual(log, ["start"]);
   assert.equal(screen.state, "on");
+  for (let i = 0; i < 2; i++) {
+    display.mic = false;
+    screen.applyMic(); await settle();
+    assert.equal(screen.state, "off");
+    assert.equal(screen.mic.streams.size, 0); // the mic itself is let go, only the take goes on
+    display.mic = true;
+    screen.applyMic(); await settle(); answer(true); await settle();
+    assert.equal(screen.state, "on");
+  }
   display.mic = false;
   screen.applyMic(); await settle();
+  assert.deepEqual(log, ["start"]);
+  screen.song(8); await settle();
   assert.deepEqual(log, ["start", "stop", "saved 7"]);
   assert.equal(screen.mic, null);
 });
