@@ -12,7 +12,7 @@ Each screen can show one of these:
 | Join screen | A giant QR code and room code, for the start of the night. |
 | Singer monitor | The video as big as it gets, plus who's up next. Point it at the singer. |
 
-Screens remember their name and settings, so a TV that reloads or loses Wi-Fi comes back the way you left it. Browsers only allow fullscreen and sound after someone touches the screen once, so the first tap on a new screen does both.
+Screens remember their name and settings, so a TV that reloads or loses Wi-Fi comes back the way you left it. In the middle of a song, it picks up where the show is. Browsers only allow fullscreen and sound after someone touches the screen once, so the first tap on a new screen does both.
 
 Screens move on to the next song by themselves when a video ends, whether they were opened from the host's browser or let in by their code. With several screens in a room, the show still moves on only once. If the connection is down when a song ends, the screen says so as soon as it is back.
 
@@ -49,7 +49,7 @@ A singer can use their own phone as the mic, with nothing to install. It's off u
 1. The host opens **Screens & sound** and switches on **Let singers use their phone as a mic**. That's for this room only.
 2. Whoever is up now or next gets a **Use my phone as a mic** button on their room page. Under **Who can ask**, the host can open it to anyone in the room.
 3. The host gets a card with **Allow** and **Deny**. The host's own phone skips this.
-4. The singer's voice comes out of the screen the sound comes from, with that screen's reverb, echo and voice, and it ends up in recordings too.
+4. The singer's voice comes out of the screen the sound comes from, with that screen's reverb, echo and voice, and it ends up in recordings too. If the phone goes off or the host swaps phones mid-song, the recording carries on to the end of the song.
 
 Good to know:
 

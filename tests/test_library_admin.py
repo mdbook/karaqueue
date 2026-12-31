@@ -1,4 +1,5 @@
 import errno
+import json
 from pathlib import Path
 
 import pytest
@@ -264,3 +265,61 @@ def test_look_up_a_song_on_musicbrainz(tmp_path, monkeypatch):
     assert client.put("/api/admin/settings/song_lookup", json={"value": "off"}).status_code == 200
     assert client.get("/api/admin/library/lookup", params={"title": "x"}).status_code == 404
     assert len(asked) == 1
+
+
+def test_a_folder_on_an_unplugged_drive_doesnt_block_the_others(tmp_path, monkeypatch):
+    client = admin_client(monkeypatch, tmp_path)
+    add = lambda name: client.post("/api/admin/library/folders", json={"value": str(tmp_path / name)})
+    remove = lambda name: client.delete("/api/admin/library/folders", params={"path": str(tmp_path / name)})
+    labels = lambda: [p["label"] for p in client.get("/api/admin/library").json()["places"]]
+    for name in "abcd":
+        (tmp_path / name).mkdir()
+    for name in "abc":
+        assert add(name).status_code == 200
+    (tmp_path / "b").rename(tmp_path / "b-unplugged")
+    (tmp_path / "c").rename(tmp_path / "c-unplugged")
+    assert add("d").status_code == 200 and labels() == ["a", "b", "c", "d"]
+    assert add("typo").status_code == 400  # a new folder still has to be there
+    for name in "bac":
+        assert remove(name).status_code == 200
+    assert labels() == ["d"]
+    assert add("b").status_code == 400  # taken out, so it counts as new again
+
+
+def test_the_saved_songs_folder_has_no_remove_button(tmp_path, monkeypatch, page_script):
+    client = admin_client(monkeypatch, tmp_path)
+    (tmp_path / "lib").mkdir()
+    client.post("/api/admin/library/folders", json={"value": str(tmp_path / "lib")})
+    client.put("/api/admin/settings/save_dir", json={"value": str(tmp_path / "saved")})
+    library = client.get("/api/admin/library").json()
+    assert {p["label"]: p["saved"] for p in library["places"]} == {"lib": False, "saved": True}
+    page_script(f"""
+const page = await open("admin.html", "http://party.test/admin", {{ serve: async () => [200, []] }});
+page.run("renderLibrary")({json.dumps(library)});
+const rows = page.doc.querySelectorAll("#folders li").map((li) => li.textContent);
+assert.equal(rows.length, 2);
+assert.ok(rows[0].startsWith("lib") && rows[0].includes("Remove"));
+assert.ok(rows[1].startsWith("saved") && !rows[1].includes("Remove") && rows[1].includes("set in Settings"));
+""")
+
+
+def test_show_more_tapped_twice_still_lists_every_song(page_script):
+    page_script("""
+const songs = Array.from({ length: 250 }, (_, i) => ({ id: "s" + i, title: "Song " + i, artist: "", folder: "", bytes: 1, kind: "file" }));
+const page = await open("admin.html", "http://party.test/admin", { serve: async (c) => {
+  const at = Number(new URL("http://x" + c.path).searchParams.get("offset"));
+  await settle();
+  return [200, { songs: songs.slice(at, at + 100), total: 250 }];
+} });
+await page.run("loadSongs()");
+const more = page.$("more-songs");
+more.click();
+more.click();
+await settle(); await settle();
+assert.equal(page.$("songs").children.length, 200);
+assert.equal(more.hidden, false);
+more.click();
+await settle(); await settle();
+assert.deepEqual(page.run("songsShown.list.map((s) => s.id)").join(), songs.map((s) => s.id).join());
+assert.equal(more.hidden, true);
+""")

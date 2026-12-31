@@ -1,8 +1,10 @@
+import json
 import time
 
 import pytest
 from fastapi.testclient import TestClient
 
+from karaqueue import app as app_module
 from karaqueue.app import create_app
 from karaqueue.guards import Logins
 from karaqueue.settings import Settings
@@ -507,3 +509,163 @@ def test_a_host_key_from_your_account_stops_working_when_that_sign_in_ends(monke
     assert client.get(f"/api/rooms/{room['code']}/me", headers=key).status_code == 401
     # The key the room was started with isn't tied to a sign-in, and keeps working.
     assert client.get(f"/api/rooms/{room['code']}/host", headers=bearer(room["host_token"])).status_code == 200
+
+
+def admin_page(state):
+    """The start of a page_script: the admin page, signed in, with this answer from GET /api/admin.
+    `answers` maps "METHOD /path" to what to answer instead, or to a promise of it."""
+    return f"""
+const state = {json.dumps(state)}, answers = {{}};
+const copy = (changes = {{}}, more = {{}}) => {{
+  const next = JSON.parse(JSON.stringify(state));
+  for (const s of next.settings) if (s.key in changes) Object.assign(s, {{ value: changes[s.key], source: "admin" }});
+  return {{ ...next, ...more }};
+}};
+const page = await open("admin.html", "http://127.0.0.1:8000/admin", {{ storage: {{ "kq:admin": '{{"token":"t"}}' }},
+  serve: async (c) => [200, await (answers[c.method + " " + c.path.replace("/api/admin", "")] || state)] }});
+const {{ $, sent, doc }} = page;
+const type = (id, text) => {{ $(id).focus(); $(id).value = text; }};
+const leave = (id) => {{ $(id).blur(); return $(id).fire("change"); }};
+"""
+
+
+@pytest.fixture
+def admin_state(monkeypatch):
+    monkeypatch.setenv("KARAQUEUE_ADMIN_PASSWORD", "correct horse")
+    client = TestClient(create_app(Store()))
+    root = bearer(client.post("/api/admin/login", json={"password": "correct horse"}).json()["token"])
+    return client.get("/api/admin", headers=root).json()
+
+
+def test_a_save_coming_back_leaves_the_field_being_typed_in_alone(admin_state, page_script):
+    page_script(admin_page(admin_state) + """
+let answer;
+answers["PUT /settings/ddns_provider"] = new Promise((r) => { answer = r; });
+answers["PUT /settings/ddns_hostname"] = copy({ ddns_provider: "duckdns", ddns_hostname: "myparty.duckdns.org" });
+type("set-ddns_provider", "duckdns");
+const saving = leave("set-ddns_provider");
+type("set-ddns_hostname", "mypart");
+const field = $("set-ddns_hostname");
+const out = [], remove = field.remove;  // a real browser may save a half typed value when its field is taken out
+field.remove = function () { out.push(1); remove.call(this); };
+answer(copy({ ddns_provider: "duckdns" }));
+await saving;
+assert.equal($("set-ddns_hostname"), field);
+assert.equal(field.value, "mypart");
+assert.equal(doc.activeElement, field);
+assert.ok(field.isConnected);
+assert.equal(out.length, 0);
+// Everything around it is the new answer, once.
+assert.equal($("set-ddns_provider").value, "duckdns");
+assert.ok($("set-ddns_provider").closest(".item").textContent.includes("Set here"));
+const ids = doc.querySelectorAll("#groups input").concat(doc.querySelectorAll("#groups select")).map((n) => n.id).sort();
+assert.deepEqual(ids, state.settings.map((s) => "set-" + s.key).sort());
+assert.deepEqual(doc.querySelectorAll("#groups h2").map((n) => n.textContent), [...new Set(state.settings.map((s) => s.group))]);
+// Its own save still works, and then it's redrawn like the rest.
+field.value = "myparty.duckdns.org";
+await leave("set-ddns_hostname");
+assert.deepEqual(sent.at(-1).body, { value: "myparty.duckdns.org" });
+assert.ok($("set-ddns_hostname").closest(".item").textContent.includes("Set here"));
+""")
+
+
+def test_a_field_left_in_use_compares_with_what_the_server_has_now(admin_state, page_script):
+    page_script(admin_page(admin_state) + """
+let answer;
+answers["PUT /settings/ddns_hostname"] = new Promise((r) => { answer = r; });
+type("set-ddns_hostname", "a.duckdns.org");
+const saving = leave("set-ddns_hostname");
+type("set-ddns_hostname", "a.duckdns.org and more");  // back in it before the save returned
+answer(copy({ ddns_hostname: "a.duckdns.org" }));
+await saving;
+assert.equal($("set-ddns_hostname").value, "a.duckdns.org and more");
+const before = sent.length;
+$("set-ddns_hostname").value = "";
+await leave("set-ddns_hostname");
+assert.deepEqual(sent.slice(before).map((c) => c.body), [{ value: "" }]);
+""")
+
+
+def test_a_starting_tunnel_redraws_only_its_own_status(admin_state, page_script):
+    admin_state["tunnel"] = {"state": "starting", "message": "Waiting for you to allow it", "action": "", "missing": False}
+    page_script(admin_page(admin_state) + """
+type("set-tunnel_hostname", "karaoke.exam");
+const field = $("set-tunnel_hostname"), other = $("set-ddns_hostname");
+await page.wait(2000);
+await page.wait(2000);
+assert.equal(sent.length, 3);  // still looking
+assert.equal($("set-tunnel_hostname"), field);
+assert.equal(field.value, "karaoke.exam");
+assert.equal($("set-ddns_hostname"), other);
+answers["GET "] = copy({}, { tunnel: { state: "up", label: "Tailscale", url: "", message: "Ready" } });
+await page.wait(2000);
+assert.ok($("groups").textContent.includes("Tailscale is up."));
+assert.ok(!$("groups").textContent.includes("Waiting for you"));
+assert.equal(field.value, "karaoke.exam");
+await page.wait(2000);
+assert.equal(sent.length, 4);  // up, so it stopped looking
+""")
+
+
+def test_an_emptied_number_field_goes_back_to_its_value(admin_state, page_script):
+    page_script(admin_page(admin_state) + """
+for (const key of ["rate_limit", "room_days", "router_port"]) {
+  const before = $("set-" + key).value, n = sent.length;
+  type("set-" + key, "");
+  await leave("set-" + key);
+  assert.equal(sent.length, n);
+  assert.equal($("set-" + key).value, before);
+}
+type("set-rate_limit", "0");  // typed on purpose, it still means off
+await leave("set-rate_limit");
+assert.deepEqual(sent.at(-1).body, { value: 0 });
+answers["PUT /settings/ddns_hostname"] = copy({ ddns_hostname: "x.duckdns.org" });
+type("set-ddns_hostname", "x.duckdns.org");
+await leave("set-ddns_hostname");
+type("set-ddns_hostname", "");  // text can be emptied
+await leave("set-ddns_hostname");
+assert.deepEqual(sent.at(-1).body, { value: "" });
+""")
+
+
+def test_account_links_work_from_another_device(monkeypatch, page_script):
+    monkeypatch.setenv("KARAQUEUE_ADMIN_PASSWORD", "correct horse")
+    monkeypatch.setattr(app_module, "local_ip_for", lambda target: "192.168.1.20")
+    monkeypatch.setattr(app_module, "in_container", lambda: False)
+    client = TestClient(create_app(Store()), base_url="http://127.0.0.1:8000")
+    root = bearer(client.post("/api/admin/login", json={"password": "correct horse"}).json()["token"])
+    sam_id = client.post("/api/admin/users", headers=root, json={"name": "Sam", "role": "host", "password": "long enough"}).json()["users"][0]["id"]
+    invite = client.post("/api/admin/invites", headers=root, json={"role": "host"}).json()
+    reset = client.post("/api/admin/invites", headers=root, json={"user": sam_id}).json()
+    for made in (invite, reset):
+        assert made["link"].startswith("http://192.168.1.20:8000/admin#invite=")
+        assert made["invite"] in [i["id"] for i in made["invites"]]
+    # With a public address set, the link uses that.
+    client.put("/api/admin/settings/public_url", headers=root, json={"value": "https://sing.example.com"})
+    link = client.post("/api/admin/invites", headers=root, json={"role": "host"}).json()["link"]
+    assert link.startswith("https://sing.example.com/admin#invite=")
+    # The page shows the links the way the server made them.
+    page_script(admin_page(reset) + f"""
+answers["POST /invites"] = {json.dumps(invite)};
+await $("invite-person").submit();
+assert.deepEqual(doc.querySelectorAll(".link-box input").map((n) => n.value), [{json.dumps(invite["link"])}]);
+answers["POST /invites"] = {json.dumps(reset)};
+await page.button("Password link")[0].click();
+assert.ok(doc.querySelectorAll(".link-box input").some((n) => n.value === {json.dumps(reset["link"])}));
+""")
+
+
+def test_a_cancelled_or_used_link_stops_showing(admin_state, page_script):
+    page_script(admin_page(admin_state) + """
+const invite = (id) => ({ id, role: "host", user_id: null, name: null, made_by: "admin", created_at: 1, expires_at: 9e9 });
+const shown = () => doc.querySelectorAll(".link-box input").map((n) => n.value);
+answers["POST /invites"] = copy({}, { link: "http://party.test/admin#invite=A", invite: "a", invites: [invite("a")] });
+await $("invite-person").submit();
+answers["POST /invites"] = copy({}, { link: "http://party.test/admin#invite=B", invite: "b", invites: [invite("b"), invite("a")] });
+await $("invite-person").submit();
+assert.deepEqual(shown(), ["http://party.test/admin#invite=B"]);
+answers["DELETE /invites/b"] = copy({}, { invites: [invite("a")] });
+await page.button("Cancel")[0].click();
+assert.deepEqual(shown(), []);
+assert.equal(page.button("Cancel").length, 1);  // the older one is still listed
+""")

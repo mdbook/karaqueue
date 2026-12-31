@@ -150,6 +150,8 @@ class Hub:
         # room code -> host sockets showing mic meters. Screens send levels only while there's one.
         self.watchers: Dict[str, Set[WebSocket]] = {}
         self.monitors: Dict[str, Set[WebSocket]] = {}  # singers' phones showing the lyrics, by room
+        # room code -> (when, the leader's last clock), so a screen that opens mid-song starts where the show is
+        self.clocks: Dict[str, tuple] = {}
         self.phones = PhoneMics(store, self, _try_send)
 
     async def send(self, code: str, message: dict) -> None:
@@ -268,7 +270,7 @@ class Hub:
                             "by_host": by_host}  # in on the host's key alone, so a new host key ends it
         welcome = {"type": "welcome", "upload": upload, "settings": saved,
                    "sound": self.store.sound(code), "leader": self.leader(code),
-                   "meters": bool(self.watchers.get(code))}
+                   "meters": bool(self.watchers.get(code)), "clock": self._clock(code)}
         if key:
             welcome["key"] = key  # the screen keeps it, to come back without asking again
         await ws.send_json(welcome)
@@ -336,6 +338,14 @@ class Hub:
         except NoRoom:
             return ""  # the admin can remove a room while its screens are still connected
         return sound if sound in eligible else next(iter(eligible), "")
+
+    def _clock(self, code: str) -> Optional[dict]:
+        """Where the show is, for a screen that just opened. The leader says so every second. If it
+        stopped, so did the song, unless another screen took over and says so itself."""
+        at, clock = self.clocks.get(code, (0, None))
+        if clock and clock["state"] == "playing":
+            clock = {**clock, "time": round(clock["time"] + min(time.monotonic() - at, 2), 1)}
+        return clock
 
     async def _watch(self, code: str, ws: WebSocket, on: bool) -> None:
         """Start or stop sending mic levels to a host socket. Screens hear when the first host starts
@@ -450,6 +460,8 @@ class Hub:
                 if display_id != sender:
                     await _try_send(display["ws"], clock)
             if sender == self.leader(code):
+                if song is not None and clock["state"] in ("playing", "paused") and clock["time"] is not None:
+                    self.clocks[code] = (time.monotonic(), clock)
                 for monitor in list(self.monitors.get(code, ())):
                     if not await _try_send(monitor, clock):
                         self.monitors.get(code, set()).discard(monitor)
@@ -500,6 +512,8 @@ class Hub:
         if changes.get("record") is not None:
             self.store.screen_record(code, display_id, display["settings"]["record"])
         await display["ws"].send_json({"type": "command", "settings": display["settings"], "action": action, "time": at})
+        if action in ("restart", "seek"):
+            self.clocks.pop(code.upper(), None)  # the leader says where it is now in a moment
         # It's one show: transport controls on any tile move every player, including the leader.
         # Other settings (volume, mic, layout, ...) still belong to just that screen.
         if action in ("play", "pause", "restart", "seek"):

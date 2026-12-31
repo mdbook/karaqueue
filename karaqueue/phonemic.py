@@ -269,8 +269,9 @@ class PhoneMics:
 
     async def _join(self, code: str, ws, message: dict, may_ask: Callable[[], bool]) -> None:
         """A phone asks for the mic, or its connection is back after a lock or a drop (`back`). Nobody
-        tapped anything then, so `back` only keeps a place it still has. It never takes a new one."""
-        phone = {"ws": ws}
+        tapped anything then, so `back` only keeps a place it still has. It never takes a new one, or the
+        one the same singer took over from another phone meanwhile."""
+        phone = {"ws": ws, "phone": _text(message.get("phone"), 100)}
         if not self.enabled():
             return await self._tell(phone, "off", detail=SERVER_OFF)
         try:
@@ -281,11 +282,14 @@ class PhoneMics:
                                             "night": who["night"]})
         singer, live, host = who["id"], room["live"], _text(message.get("host"), 200)
         back, muted = message.get("back") is True, message.get("muted") is True
+        holder = live if live and live["singer"] == singer else room["asking"].get(singer)
+        if back and holder and holder["phone"] and phone["phone"] and holder["phone"] != phone["phone"]:
+            return await self._tell(phone, "moved")
         if live and live["singer"] == singer:
             old = live["ws"]
             if old is ws or not live["joins"].take():
                 return
-            live.update(ws=ws, away=False, link=live["link"] + 1)
+            live.update(ws=ws, phone=phone["phone"], away=False, link=live["link"] + 1)
             if muted and not live["muted"]:  # muted while it was out of touch. It never lifts the host's mute.
                 live["muted"] = True
                 await self._tell_screen(live)

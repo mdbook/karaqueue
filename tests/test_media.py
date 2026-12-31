@@ -116,6 +116,16 @@ def test_mp3_cdg_pairs_loose_and_zipped(tmp_path, monkeypatch):
     assert client.get(link("Toto - Africa.mp3") + "&part=cdg").content == b"lyrics"
     res = client.get(link("SC1234-01 - Queen - Bohemian Rhapsody.zip"))
     assert res.content == b"zipped music" and res.headers["content-type"] == "audio/mpeg"
+    # Browsers ask for a part of the file to jump in the song. Without parts every jump goes to the start.
+    assert res.headers["accept-ranges"] == "bytes"
+    for asked, status, part, about in (
+            ("bytes=7-", 206, b"music", "bytes 7-11/12"), ("bytes=0-5", 206, b"zipped", "bytes 0-5/12"),
+            ("bytes=7-99", 206, b"music", "bytes 7-11/12"), ("bytes=-5", 206, b"music", "bytes 7-11/12"),
+            ("bytes=-99", 206, b"zipped music", "bytes 0-11/12"), ("bytes=12-", 416, b"", "bytes */12"),
+            ("bytes=-0", 416, b"", "bytes */12"), ("bytes=0-1,3-4", 200, b"zipped music", None),
+            ("bytes=-", 200, b"zipped music", None), ("lines=1-2", 200, b"zipped music", None)):
+        res = client.get(link("SC1234-01 - Queen - Bohemian Rhapsody.zip"), headers={"Range": asked})
+        assert (res.status_code, res.content, res.headers.get("content-range")) == (status, part, about), asked
     assert client.get(link("SC1234-01 - Queen - Bohemian Rhapsody.zip") + "&part=cdg").content == b"zipped lyrics"
 
     alex = client.post(f"/api/rooms/{code}/singers", json={"name": "Alex"}).json()["token"]

@@ -361,10 +361,12 @@ class Settings:
         if key in FOLDERS and key != "media_dir":
             value = value.strip()
         if key == "media_dir":
-            # Catch a typo here, not later when a guest's request fails.
+            # Catch a typo here, not later when a guest's request fails. A folder already in use may be
+            # on a drive that's unplugged right now, which shouldn't get in the way of the others.
             folders = [f.strip() for f in value.split(os.pathsep) if f.strip()]
+            known = self.get("media_dir").split(os.pathsep)
             for folder in folders:
-                if not Path(folder).is_dir():
+                if folder not in known and not Path(folder).is_dir():
                     raise Error(f"There's no folder at {folder} on the server")
             value = os.pathsep.join(dict.fromkeys(folders))  # no repeats
         elif key.endswith("_dir") and value:

@@ -130,6 +130,7 @@
     keySlot = hosting || (!saved && keys.get(code + ":singer")) ? code + ":singer" : code;
   }
   pickSlot();
+  let hostChecked = null, wasHost = false; // the host key that was checked last
   let me = null;
   let youtube = false, library = false, recordings = false;
   let server = { youtube: false, library: false }; // what /api/config says is set up
@@ -185,6 +186,23 @@
     }
   }
 
+  // The host page sends people here when their host key has stopped working (Reset host links, or a
+  // sign-in that ended). Ask once, so this page doesn't send them straight back.
+  async function checkHost() {
+    const used = keys.get(code).token;
+    const res = await fetch("/api/rooms/" + code + "/me", { headers: { Authorization: "Bearer " + used } }).catch(() => null);
+    if (!res || (!res.ok && res.status !== 401)) return;  // no real answer: ask again next time
+    hostChecked = used;
+    wasHost = false;
+    if (res.ok || (keys.get(code) || {}).token !== used) return;  // another tab may have a new key by now
+    const singer = keys.get(keySlot);
+    if (singer) keys.set(code, singer); else keys.drop(code);
+    keys.drop(keySlot);
+    pickSlot();
+    wasHost = true;
+    flash("You're signed out as host on this device.");
+  }
+
   async function load() {
     let state;
     try {
@@ -208,6 +226,7 @@
     $("room-code").textContent = state.code;
 
     pickSlot(); // a co-host link may have been opened in another tab
+    if (hosting && hostChecked !== keys.get(code).token) await checkHost();
     await claimFromLink();
     const saved = keys.get(keySlot);
     let mine = null; // the buttons on the page use `me`, so leave it alone until the answer is in
@@ -232,8 +251,9 @@
     $("request").hidden = state.paused;
     applySearch();
     const who = $("whoami");
-    who.hidden = !me && !hosting;
-    who.replaceChildren(me ? "You're signed in as " + me.name + " on this device." : "You're hosting this room too.");
+    who.hidden = !me && !hosting && !wasHost;
+    who.replaceChildren(me ? "You're signed in as " + me.name + " on this device." : hosting ? "You're hosting this room too." : "");
+    if (wasHost) who.append(" You're signed out as host. Ask for a new co-host link, or open the room from the home page if it's on your account.");
     if (hosting) who.append(" ", h("a", { href: "/r/" + code + "/host" }, "Open the host page"));
 
     renderNow(state);
@@ -495,7 +515,13 @@
   }
 
   function heardMic(msg) {
-    if (msg.state === "asking") { mic.page = "waiting"; mic.live = null; if (!mic.viewed) openMicView(); return; }
+    if (msg.state === "asking") {
+      const first = mic.page !== "waiting"; // every reconnect asks again, and they may be looking around
+      mic.page = "waiting";
+      mic.live = null;
+      if (first) openMicView();
+      return;
+    }
     if (msg.state === "live") {
       const first = !mic.live;
       mic.live = msg;

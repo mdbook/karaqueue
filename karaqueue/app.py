@@ -9,6 +9,7 @@ import ipaddress
 import json
 import logging
 import os
+import re
 import secrets
 import shutil
 import subprocess
@@ -545,6 +546,21 @@ def create_app(store: Optional[Store] = None) -> FastAPI:
             raise Error("This link has run out. Reload the screen to get a new one.", 403)
         store.state(room)  # a deleted room's links die with it
 
+    def in_parts(data: bytes, kind: str, wanted: str) -> Response:
+        """Bytes from memory, or the one range of them a browser asks for. Without ranges a browser
+        can't jump in a song: every jump lands back at the start."""
+        size, headers = len(data), {"Accept-Ranges": "bytes"}
+        asked = re.fullmatch(r"bytes=([0-9]{0,18})-([0-9]{0,18})", wanted.strip())
+        if not asked or not any(asked.groups()):
+            return Response(data, media_type=kind, headers=headers)
+        first, last = asked.groups()
+        start = int(first) if first else max(0, size - int(last))  # "-500" is the last 500 bytes
+        end = min(int(last), size - 1) if first and last else size - 1
+        if start > end:
+            return Response(status_code=416, headers={**headers, "Content-Range": f"bytes */{size}"})
+        headers["Content-Range"] = f"bytes {start}-{end}/{size}"
+        return Response(data[start:end + 1], 206, media_type=kind, headers=headers)
+
     # Old video formats get converted while they play, a whole CPU core or more each.
     # A stream leaves this set as soon as its response ends, however it ends.
     converting = weakref.WeakSet()
@@ -566,7 +582,8 @@ def create_app(store: Optional[Store] = None) -> FastAPI:
                     converting.discard(self.stream)
 
     @app.get("/media/{rel:path}")
-    def media_file(rel: str, room: str = "", until: int = 0, sig: str = "", part: str = "audio"):
+    def media_file(rel: str, room: str = "", until: int = 0, sig: str = "", part: str = "audio",
+                   wanted: str = Header("", alias="Range")):
         # Only files the library listed are served. `part=cdg` is the lyrics half of an MP3+CDG song.
         check_link("media", rel, room, until, sig)
         lib = library()
@@ -575,7 +592,7 @@ def create_app(store: Optional[Store] = None) -> FastAPI:
             raise Error("File not found", 404)
         if entry["kind"] == "zip":
             data, kind = lib.zip_member(rel, part)
-            return Response(data, media_type=kind)
+            return in_parts(data, kind, wanted)
         if entry["kind"] == "convert":
             with converting_lock:
                 if len(converting) >= cfg.get("conversions"):
@@ -1187,12 +1204,14 @@ def create_app(store: Optional[Store] = None) -> FastAPI:
         return admin_state()
 
     @app.post("/api/admin/invites")
-    def admin_invite(body: InviteIn, who: dict = Depends(admin)):
+    def admin_invite(body: InviteIn, request: Request, who: dict = Depends(admin)):
+        """A link for someone else's phone, so like a co-host link it's built on the address guests use."""
         if (body.role is None) == (body.user is None):
             raise Error("Pick a role for a new account, or an account for a new password")
         if body.role is not None and body.role not in ("admin", "host"):
             raise Error("Role must be admin or host")
-        return {"link": "/admin#invite=" + store.add_invite(who["name"], who["id"], body.role, body.user), **admin_state()}
+        invite = store.add_invite(who["name"], who["id"], body.role, body.user)
+        return {"link": f"{guest_home(request)}/admin#invite={invite}", "invite": store.invite(invite)["id"], **admin_state()}
 
     @app.delete("/api/admin/invites/{invite_id}", dependencies=[Depends(admin)])
     def admin_cancel_invite(invite_id: str):
@@ -1309,8 +1328,11 @@ def create_app(store: Optional[Store] = None) -> FastAPI:
 
     def library_state() -> dict:
         lib, dl, rec = library(), downloads(), recordings_dir()
+        # The saved-songs folder joins the library by its own setting, so Remove here can't take it out.
+        chosen = {str(Path(f).resolve()) for f in cfg.get("media_dir").split(os.pathsep) if f}
         places = [{"label": f["key"], "kind": "library", "path": f["path"], "bytes": f["bytes"], "songs": f["songs"],
-                   "exists": f["exists"], "rule": f["rule"]} for f in (lib.folder_stats() if lib else [])]
+                   "exists": f["exists"], "rule": f["rule"], "saved": f["path"] not in chosen}
+                  for f in (lib.folder_stats() if lib else [])]
         if dl:
             usage = dl.usage()
             places.append({"label": "Downloaded songs", "kind": "downloads", "path": str(dl.folder),

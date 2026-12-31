@@ -332,6 +332,7 @@
     $("requests-status").textContent = state.paused ? "Requests paused" : "Requests open";
     $("requests-status").classList.toggle("is-paused", state.paused);
     renderShow();
+    doneRemoving();
     renderSingers();
     renderRules();
     renderSound();
@@ -468,7 +469,7 @@
         h("div", { class: "tools" },
           iconButton("up", "Move " + song.title + " up", j === 0, () => reorderSongs(s, j, -1)),
           iconButton("down", "Move " + song.title + " down", j === s.songs.length - 1, () => reorderSongs(s, j, 1)),
-          iconButton("close", "Remove " + song.title, false, () => api("DELETE", base + "/songs/" + song.id), "remove")))))
+          iconButton("close", "Remove " + song.title, false, () => removeSong(song.id), "remove")))))
         : h("p", { class: "muted small no-songs" }, "No songs queued"))))
       : h("p", { class: "muted empty" }, "Nobody's joined yet. Put a screen up so people can scan in."));
 
@@ -476,6 +477,20 @@
     select.replaceChildren(...state.singers.map((s) => h("option", { value: s.id, selected: String(s.id) === chosen }, s.name)));
     $("add-section").hidden = !state.singers.length;
     $("songs-empty").hidden = !!state.singers.length;
+  }
+
+  // The list redraws under the finger, so a double tap on Remove would hit the next song too.
+  const removing = new Set();
+  let removedAt = 0;
+  async function removeSong(id) {
+    if (removing.has(id) || Date.now() - removedAt < 500) return;
+    removing.add(id);
+    try { await api("DELETE", base + "/songs/" + id); }
+    catch (e) { removing.delete(id); throw e; }
+  }
+  function doneRemoving() {
+    const left = new Set(state.singers.flatMap((s) => s.songs.map((song) => song.id)));
+    for (const id of removing) if (!left.has(id)) { removing.delete(id); removedAt = Date.now(); }
   }
 
   function iconButton(name, label, disabled, fn, extra) {
@@ -514,7 +529,10 @@
 
   $("add-singer").onsubmit = act(async (e) => {
     e.preventDefault();
-    const res = await api("POST", base + "/singers", { name: $("new-singer").value });
+    const button = e.target.querySelector("button");
+    button.disabled = true;
+    let res;
+    try { res = await api("POST", base + "/singers", { name: $("new-singer").value }); } finally { button.disabled = false; }
     $("new-singer").value = "";
     flash("Added " + res.name + ". Add songs for them, or sign their phone in from their menu.", "ok");
   });
@@ -1212,7 +1230,7 @@
       const canRecord = s.mic || phoneHere();
       recBtn.disabled = !canRecord && !s.record;
       recText.textContent = !s.record ? "Off" : live ? "Recording this song" : canRecord ? "Saves every song" : "On, waiting for the mic";
-      setNote(recNote, !canRecord ? "Turn the mic on to record."
+      setNote(recNote, !canRecord && !live ? "Turn the mic on to record."
         : s.record ? "Library songs save your voice and the music. YouTube songs save just the voice." : "");
     }
 
@@ -1381,7 +1399,7 @@
   });
   $("gap").onchange = act(async () => {
     const n = Number($("gap").value);
-    if (!Number.isInteger(n) || n < 0 || n > 60) { $("gap").value = state.options.gap || 0; throw new Error("Pick a whole number of seconds, 0 to 60"); }
+    if (!$("gap").value || !Number.isInteger(n) || n < 0 || n > 60) { $("gap").value = state.options.gap || 0; throw new Error("Pick a whole number of seconds, 0 to 60"); }
     await api("PUT", base + "/options", { gap: n });
   });
   $("delete-room").onclick = act(async () => {
@@ -1480,8 +1498,12 @@
   $("video").addEventListener("input", () => { pickedMedia = null; });
   $("add").onsubmit = act(async (e) => {
     e.preventDefault();
+    const button = e.target.querySelector("button[type=submit]");
     const title = $("title"), artist = $("artist"), video = $("video");
-    await api("POST", base + "/songs", { title: title.value, artist: artist.value, video: video.value, media: pickedMedia, singer_id: Number($("for").value) });
+    button.disabled = true;
+    try {
+      await api("POST", base + "/songs", { title: title.value, artist: artist.value, video: video.value, media: pickedMedia, singer_id: Number($("for").value) });
+    } finally { button.disabled = false; }
     title.value = artist.value = video.value = $("find-q").value = "";
     pickedMedia = null;
     flash("Song added", "ok");

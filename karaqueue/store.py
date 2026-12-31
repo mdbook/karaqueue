@@ -953,9 +953,9 @@ class Store:
             self.db.execute("DELETE FROM invites WHERE made_by_id IS ?", (user_id,))
 
     def invite(self, token: str) -> Optional[dict]:
-        """What a link is for: {"role"} for a new account, {"user_id", "name"} for a new password."""
+        """What a link is for: {"role"} for a new account, {"user_id", "name"} for a new password. Also its id in invites()."""
         with self.lock:
-            row = self._one("SELECT i.role, i.user_id, u.name FROM invites i LEFT JOIN users u ON u.id = i.user_id "
+            row = self._one(f"SELECT {PUBLIC_ID} AS id, i.role, i.user_id, u.name FROM invites i LEFT JOIN users u ON u.id = i.user_id "
                             "WHERE i.token_hash = ? AND i.expires_at > ?", _hash(token or ""), time.time())
             return dict(row) if row else None
 

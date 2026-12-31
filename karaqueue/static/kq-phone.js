@@ -34,7 +34,9 @@
   function sender({ code, token, host, on }) {
     let ctx, stream, src, analyser, packer, sock, redialTimer, wait = 500, done = false;
     let pc, ice, n = 0, giveUp, link = 0, live = null, muted = false, kind = "", awaySince = 0, away = false;
-    let pings = new Map(), pinged = 0, lates = 0, late = false, wasLive = false, opening = 0;
+    let pings = new Map(), pinged = 0, lates = 0, late = false, answered = false, opening = 0;
+    // Tells this phone from another one the same singer is signed in on.
+    const phone = Array.from(crypto.getRandomValues(new Uint8Array(8)), (b) => b.toString(16).padStart(2, "0")).join("");
 
     const send = (msg) => { if (sock && sock.readyState === 1) sock.send(JSON.stringify(msg)); };
     const track = () => stream && stream.getAudioTracks()[0];
@@ -83,7 +85,7 @@
     function dial() {
       clearTimeout(redialTimer);
       const ws = sock = new WebSocket((location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/ws/" + code);
-      ws.onopen = () => { away = false; ws.send(JSON.stringify({ type: "mic", token, host, back: wasLive, muted })); };
+      ws.onopen = () => { away = false; ws.send(JSON.stringify({ type: "mic", token, host, phone, back: answered, muted })); };
       ws.onmessage = (e) => {
         let msg;
         try { msg = JSON.parse(e.data); } catch (_) { return; }
@@ -116,10 +118,10 @@
     function heard(msg) {
       if (msg.state !== "live" && msg.state !== "asking") return finish(msg);
       wait = 500;
+      answered = true; // from here on it's reconnecting, not somebody tapping
       const was = live;
       live = msg.state === "live" ? msg : null;
       if (live) {
-        wasLive = true;
         muted = !!msg.muted;
         applyMute();
         if (msg.link !== link || !was) {

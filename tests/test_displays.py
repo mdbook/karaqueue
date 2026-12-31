@@ -1,6 +1,8 @@
 import asyncio
+import re
 import shutil
 import subprocess
+from pathlib import Path
 
 import pytest
 
@@ -223,6 +225,8 @@ const deck = { time: () => pos, state: () => status, seek: (t) => { pos = t; },
 let uploadKey;
 const localStorage = { setItem() {} }, screenKey = "test", showPairing = () => {}, syncRecording = () => {};
 const applySettings = () => {}, moveOn = async () => {}, retryUploads = () => {};
+let welcomed = false;
+const report = () => {}, reportOutputs = () => {}, stopCountdown = () => {};
 """ + sync + welcome + audio + command + """
 onWelcome({ sound: "", leader: "first-screen" });
 applyAudio();
@@ -325,6 +329,8 @@ const fetch = async (url, options) => {
   if (!status) throw new Error("offline");
   return { ok: status === 200, status, json: async () => ({ detail: "refused " + status }) };
 };
+let welcomed = false;
+const report = () => {}, reportOutputs = () => {}, hear = () => {}, catchUp = () => {};
 const breather = async () => {}, stopRecording = () => {}, showPairing = () => {}, onSound = () => {}, syncRecording = () => {};
 const render = () => {}, showStuck = () => {}, syncVideo = async () => {}, roomGone = () => {}, clearTimeout = () => {};
 """ + uploads + ending + welcome + refresh + """
@@ -490,3 +496,258 @@ def test_a_singers_phone_follows_the_leading_screens_clock_for_its_lyrics_view()
         await hub.receive(code, leader, clock)
         assert len(phone.messages) == 1
     asyncio.run(check())
+
+
+def test_a_screen_that_opens_mid_song_hears_where_the_show_is():
+    async def check():
+        hub, code, host = room()
+        tv = await admit(hub, code, host, "tv-screen")
+        assert tv.messages[0]["clock"] is None
+        clock = {"type": "clock", "song": 1, "state": "playing", "time": 100.0}
+        await hub.receive(code, tv, clock)
+        # A screen still loading, or done with the song, says nothing about where the show is.
+        await hub.receive(code, tv, {**clock, "state": "buffering", "time": 0})
+        await hub.receive(code, tv, {**clock, "song": None, "state": "idle", "time": None})
+
+        # The host picks This page: it leads as soon as it's in, so it's told before it plays anything.
+        hub.store.set_options(code, host, {"sound": "panel-screen"})
+        panel = await admit(hub, code, host, "panel-screen", panel=True, layout="video")
+        welcome = panel.messages[0]
+        assert welcome["leader"] == "panel-screen" and welcome["clock"]["song"] == 1
+        assert 100 <= welcome["clock"]["time"] < 102
+
+        # The song stops when its only screen goes, so what's gone by since doesn't count.
+        at, last = hub.clocks[code]
+        hub.clocks[code] = (at - 600, last)
+        assert (await admit(hub, code, host, "tv-screen")).messages[0]["clock"]["time"] == 102
+        await hub.receive(code, panel, {**clock, "state": "paused", "time": 110})
+        at, last = hub.clocks[code]
+        hub.clocks[code] = (at - 600, last)
+        assert (await admit(hub, code, host, "tv-screen")).messages[0]["clock"]["time"] == 110
+
+        # After a jump the old spot is wrong, until the leader says where it is now.
+        await hub.command(code, "tv-screen", {}, "restart")
+        assert (await admit(hub, code, host, "tv-screen")).messages[0]["clock"] is None
+
+    asyncio.run(check())
+
+
+def on_a_page(script):
+    """Run a check in node against the whole screen page (see screen_page.js)."""
+    script = """
+const assert = require("assert/strict");
+const { open, room, song, video } = require(process.argv[1]);
+(async () => {
+""" + script + """
+  process.exit(0);
+})().catch((e) => { console.error(e); process.exit(1); });
+"""
+    done = subprocess.run(["node", "-e", script, str(Path(__file__).with_name("screen_page.js"))],
+                          capture_output=True, text=True, timeout=60)
+    assert done.returncode == 0, done.stderr
+
+
+needs_node = pytest.mark.skipif(not shutil.which("node"), reason="needs node")
+
+
+@needs_node
+def test_a_page_that_loads_a_song_mid_show_starts_where_the_show_is():
+    on_a_page("""
+  const clock = (time, more) => ({ type: "clock", display: "tv-1234abcd", song: 1, state: "playing", time, ...more });
+  const near = (page, spot) => assert.ok(Math.abs(page.video.currentTime - spot) < 1, page.video.currentTime + " is not about " + spot);
+
+  // The host picks This page mid-song: it leads from its first second, and the TV follows it.
+  const panel = open({ room: room(song(1)), search: "?panel=abcdef0123456789abcdef01" });
+  await panel.connect({ clock: clock(100) });
+  const tv = open({ room: room(song(1)) });
+  await tv.connect({ clock: clock(100) });
+  await tv.hear({ type: "sound", display: "panel", leader: "panel" });
+  for (let i = 0; i < 5; i++) {
+    panel.sent.length = 0;
+    await panel.wait(1);
+    await tv.wait(1);
+    for (const msg of panel.sent.filter((m) => m.type === "clock")) await tv.hear({ ...msg, display: "panel" });
+  }
+  near(panel, 105);
+  near(tv, 105);
+
+  // The connection drops and comes back: the page kept playing, so the server's last clock is old.
+  await tv.connect({ clock: clock(100) });
+  near(tv, 105);
+
+  // In YouTube's own player it starts there too. A clock for another song says nothing.
+  const tube = open({ room: room(video(1)), youtube: () => true });
+  await tube.connect({ clock: clock(100) });
+  await tube.wait(1);
+  assert.deepEqual(tube.youtube.calls, ["load video-1 at 100"]);
+  const next = open({ room: room(song(2)) });
+  await next.connect({ clock: clock(100) });
+  near(next, 0);
+
+  // A screen that showed the queue for a while, and gets its video back.
+  const queue = open({ room: room(song(1)) });
+  await queue.connect({});
+  await queue.wait(10);
+  await queue.hear({ type: "command", settings: { layout: "queue" } });
+  await queue.hear({ type: "sound", display: "", leader: "tv-1234abcd" });
+  await queue.wait(50);
+  await queue.hear(clock(60));
+  await queue.hear({ type: "command", settings: { layout: "video" } });
+  near(queue, 60);
+""")
+
+
+@needs_node
+def test_the_countdown_names_who_is_next_and_stops_when_the_host_plays_the_song_on():
+    on_a_page("""
+  const ended = (page) => page.sent.filter((m) => m.type === "ended").length;
+  const label = (page) => page.$("gap").hidden ? "" : page.$("gap").textContent;
+  const start = async (up) => {
+    const page = open({ room: room(song(1), { options: { gap: 10 }, up_next: up }), length: 30 });
+    await page.connect({});
+    await page.wait(31.5);
+    return page;
+  };
+  for (const [action, spot] of [["restart", 0], ["play", 0], ["seek", 5]]) {
+    const page = await start({ singer: "Bea" });
+    assert.equal(label(page), "Bea is up in 9", action);
+    await page.hear({ type: "command", action, time: spot });
+    assert.equal(label(page), "", action);
+    await page.wait(12);
+    assert.equal(ended(page), 0, action); // the song plays on past the old countdown
+    assert.equal(Math.round(page.video.currentTime), spot + 12, action);
+    // Its second end counts down from the start again, once.
+    await page.wait(30 - 12 - spot + 0.5);
+    assert.equal(label(page), "Bea is up in 10", action);
+    await page.wait(9);
+    assert.equal(label(page), "Bea is up in 1", action);
+    assert.equal(ended(page), 0, action);
+    await page.wait(1);
+    assert.equal(ended(page), 1, action);
+    assert.equal(label(page), "", action);
+  }
+
+  // The host skips Bea, then nobody's next, then someone adds a song after all.
+  const page = await start({ singer: "Bea" });
+  for (const [up, text] of [[{ singer: "Kim" }, "Kim is up in 8"], [null, ""], [{ singer: "Sam" }, "Sam is up in 6"]]) {
+    page.room.up_next = up;
+    await page.hear({ type: "update" });
+    await page.wait(1);
+    assert.equal(label(page), text);
+  }
+  // Next during the countdown still goes straight on.
+  page.room = room(song(2), { options: { gap: 10 } });
+  await page.hear({ type: "update" });
+  await page.wait(5);
+  assert.equal(label(page), "");
+  assert.equal(ended(page), 0);
+  assert.deepEqual(page.video.loads, ["/media/1?sig=x", "/media/2?sig=x"]);
+""")
+
+
+@needs_node
+def test_a_song_in_youtubes_player_stays_there_when_its_download_is_tried_again():
+    on_a_page("""
+  const page = open({ room: room(video(1, { download: "failed" })), youtube: () => true });
+  await page.connect({});
+  await page.wait(60);
+  for (const more of [{ download: "pending" }, { download: "failed" }, { file: "/downloads/video-1?sig=x" }]) {
+    page.room = room(video(1, more));
+    await page.hear({ type: "update" });
+    await page.wait(4);
+  }
+  assert.deepEqual(page.youtube.calls, ["load video-1 at 0"]);
+  assert.deepEqual(page.video.loads, []);
+
+  // YouTube won't play this one here: the file is used as soon as it's there, and the card goes.
+  page.room = room(video(2));
+  await page.hear({ type: "update" });
+  page.run("youtubeError({ data: 150 })");
+  await page.wait(1);
+  assert.equal(page.$("stuck").hidden, false);
+  page.room = room(video(2, { file: "/downloads/video-2?sig=x" }));
+  await page.hear({ type: "update" });
+  assert.deepEqual(page.video.loads, ["/downloads/video-2?sig=x"]);
+  assert.equal(page.$("stuck").hidden, true);
+""")
+
+
+@needs_node
+@pytest.mark.parametrize("trouble", ["", "half"])  # YouTube is out of reach, or only its player is
+def test_a_screen_that_cannot_reach_youtube_says_so_and_keeps_trying(trouble):
+    on_a_page("""
+  let reach = "%s";
+  const page = open({ room: room(video(1)), youtube: () => reach });
+  await page.connect({});
+  await page.wait(40);
+  assert.match(page.$("stuck").textContent, /YouTube can't be reached/);
+  assert.equal(page.$("stuck").hidden, false);
+  assert.match(page.sent.filter((m) => m.type === "status").pop().reason, /can't reach YouTube/);
+  assert.equal(page.run("loadedSong"), null);
+  reach = "yes";
+  await page.wait(45); // by itself, with nobody touching anything
+  assert.deepEqual(page.youtube.calls, ["load video-1 at 0"]);
+  assert.equal(page.$("stuck").hidden, true);
+""" % trouble)
+
+
+@needs_node
+def test_a_screen_let_in_by_its_code_then_says_which_speakers_and_mics_it_has():
+    on_a_page("""
+  const devices = [{ kind: "audiooutput", deviceId: "bar", label: "Soundbar" }, { kind: "audioinput", deviceId: "usb", label: "USB mic" }];
+  const page = open({ room: room(null), win: {
+    AudioContext: class {}, HTMLMediaElement: { prototype: { setSinkId() {} } },
+    navigator: { mediaDevices: { addEventListener() {}, getUserMedia() {}, enumerateDevices: async () => devices } } } });
+  await page.connect();
+  await page.hear({ type: "waiting", code: "123456" });
+  page.sent.length = 0; // the server dropped what it said so far
+  await page.hear({ type: "welcome", key: "secret", settings: {}, sound: "", leader: "" });
+  const said = (type) => page.sent.find((m) => m.type === type);
+  assert.equal(said("status").mic, "off");
+  assert.equal(said("outputs").audio, "ready");
+  assert.equal(said("outputs").outputs[0].label, "Soundbar");
+  assert.equal(said("outputs").inputs[0].label, "USB mic");
+""")
+
+
+@needs_node
+def test_lyrics_that_did_not_arrive_are_asked_for_again():
+    on_a_page("""
+  let lyrics = "down", tries = 0;
+  const answer = (url) => url.includes("part=cdg") ? (tries++, lyrics) : null;
+  const page = open({ room: room(song(1, { cdg: true })), audioOnly: true, answer });
+  page.video.failing = 1; // the music had the same trouble, and gets another try after ten seconds
+  await page.connect({});
+  await page.wait(5);
+  assert.equal(page.words, false);
+  lyrics = { body: {} };
+  await page.wait(10);
+  assert.equal(page.words, true);
+  assert.equal(page.$("stuck").hidden, true);
+
+  // A clear no gets the card at once. The last song's lyrics failing late don't touch the next song.
+  lyrics = "down";
+  page.room = room(song(2, { cdg: true }));
+  await page.hear({ type: "update" });
+  lyrics = { body: {} };
+  page.room = room(song(3));
+  await page.hear({ type: "update" });
+  await page.wait(90);
+  assert.equal(page.words, false);
+  assert.equal(page.$("stuck").hidden, true);
+  lyrics = { status: 404, body: {} };
+  tries = 0;
+  page.room = room(song(4, { cdg: true }));
+  await page.hear({ type: "update" });
+  assert.equal(page.$("stuck").hidden, false);
+  await page.wait(30);
+  assert.equal(tries, 1);
+""")
+
+
+def test_the_names_show_over_lyrics_drawn_from_a_cdg_file():
+    # An audio-only song shows its names on a card instead, but the lyrics take that card's place.
+    rules = re.findall(r"([^{}]+)\{([^{}]*)\}", (STATIC / "screen.css").read_text())
+    hiding = [selector.strip() for selectors, body in rules if re.search("display: none|visibility: hidden", body)
+              for selector in selectors.split(",") if re.search(r"\.audio-only.*#(now|next)$", selector.strip())]
+    assert len(hiding) == 3 and all(":not(.cdg)" in selector for selector in hiding)

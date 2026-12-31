@@ -1,4 +1,7 @@
 import asyncio
+from pathlib import Path
+import shutil
+import subprocess
 
 import pytest
 from fastapi.testclient import TestClient
@@ -10,6 +13,7 @@ from karaqueue.phonemic import same_network, signal
 from karaqueue.store import Error, Store
 
 SOUND = b"\x01\x02" * 480
+STATIC = Path(__file__).resolve().parent.parent / "karaqueue" / "static"
 
 
 class Socket:
@@ -603,3 +607,240 @@ def test_a_flood_of_messages_leaves_room_for_everyone_else():
         assert not queued and turns[0] >= 300, turns
 
     asyncio.run(check())
+
+
+@pytest.mark.parametrize("second_is", ["live", "asking", "out of touch"])
+def test_unlocking_the_first_phone_leaves_the_second_one_its_place(second_is):
+    async def check():
+        party = Party()
+        await party.screen()
+        first = await party.phone("Sam", phone="one")
+        if second_is != "asking":
+            await party.mics.answer(party.code, party.ids["Sam"], True)
+        await party.hub.disconnect(party.code, first)  # locked
+        second = await party.phone("Sam", phone="two")  # a tap on the other phone
+        place = "asking" if second_is == "asking" else "live"
+        assert second.last()["state"] == place
+        if second_is == "out of touch":
+            await party.hub.disconnect(party.code, second)
+        first = await party.phone("Sam", phone="one", back=True)  # unlocked: nobody tapped anything
+        assert first.last()["state"] == "moved" and second.last()["state"] != "moved"
+        # Its own reconnect still replaces the socket it had, and a tap still takes over.
+        again = await party.phone("Sam", phone="two", back=True)
+        assert again.last()["state"] == place
+        first = await party.phone("Sam", phone="one")
+        assert first.last()["state"] == place and again.last()["state"] == "moved"
+
+    asyncio.run(check())
+
+
+def run_node(script, *args):
+    done = subprocess.run(["node", "-e", script, str(STATIC), *args], capture_output=True, text=True, timeout=30)
+    assert done.returncode == 0, done.stdout + done.stderr
+
+
+# The mic, phone and recording code out of screen.html, with stand-in Web Audio and a server that keeps
+# one take per song. `log` is what happens to the recording.
+SCREEN = """
+const assert = require("assert/strict"), fs = require("fs");
+const [dir, which] = process.argv.slice(1), page = fs.readFileSync(dir + "/screen.html", "utf8");
+const part = page.slice(page.indexOf("  const canMic ="), page.indexOf("  // ---- Two players behind"));
+const param = () => ({ value: 1, setTargetAtTime(v) { this.value = v; } });
+const node = (more) => ({ connect: (to) => to, disconnect() {}, start() {}, ...more });
+const mixers = [], log = [], saved = new Set();
+class AudioContext {
+  constructor() { this.sampleRate = 8000; this.currentTime = 0; this.state = "running"; this.destination = node(); this.gains = []; mixers.push(this); }
+  createGain() { const g = node({ gain: param() }); this.gains.push(g.gain); return g; }
+  createDelay() { return node({ delayTime: param() }); }
+  createConvolver() { return node(); }
+  createBufferSource() { return node(); }
+  createStereoPanner() { return node({ pan: param() }); }
+  createAnalyser() { return node(); }
+  createChannelSplitter(n) { return node({ numberOfOutputs: n }); }
+  createDynamicsCompressor() { return node({ threshold: param(), ratio: param(), attack: param() }); }
+  createMediaStreamDestination() { return node({ stream: {} }); }
+  createMediaStreamSource() { return node(); }
+  createBuffer(c, n) { const d = [new Float32Array(n), new Float32Array(n)]; return { getChannelData: (i) => d[i] }; }
+  resume() {}
+  close() { this.state = "closed"; }
+}
+class MediaRecorder {
+  static isTypeSupported() { return true; }
+  constructor() { this.state = "inactive"; }
+  start() { this.state = "recording"; log.push("start"); }
+  stop() { this.state = "inactive"; log.push("stop"); this.ondataavailable({ data: { size: 9 } }); setImmediate(() => this.onstop()); }
+}
+const fetch = async (url) => {
+  const song = url.match(/song=(\\d+)/)[1], ok = !saved.has(song);
+  saved.add(song);
+  log.push((ok ? "saved " : "lost ") + song);
+  return { ok, status: ok ? 200 : 409, json: async () => ({ detail: "This screen already saved that song" }) };
+};
+let answer, now = 1e6; // answer: the browser's question about the screen's own mic
+const track = { stop() {}, getSettings: () => ({ channelCount: 1 }) }, stream = { getTracks: () => [track], getAudioTracks: () => [track] };
+const navigator = { mediaDevices: { getUserMedia: () => new Promise((yes, no) => { answer = (ok) => ok ? yes(stream) : no(new Error("no")); }) } };
+const window = { AudioContext, MediaRecorder };
+new Function("window", fs.readFileSync(dir + "/kq-voice.js", "utf8"))(window);
+let plug, elsewhere = false;
+const KQPhone = { receiver: ({ changed }) => { plug = changed; return { drop() {}, ready: true, n: 1, source: async () => node() }; } };
+const display = { muted: false, mic: false, mic_volume: 80, reverb: 25, echo: 0, voice: "normal", mics: [], phone_volume: 80, phone_pan: 0, record: true, sink: "" };
+const env = { window, navigator, AudioContext, MediaRecorder, KQVoice: window.KQVoice, KQPhone, display, fetch, code: "ROOM22", displayId: "tv",
+  interacted: true, deck: null, file: {}, video: {}, following: () => elsewhere, report() {}, reportOutputs() {}, send() {}, routeCtx() {}, flash() {},
+  roomHeaders: () => ({}), setInterval() {}, setTimeout: () => 0, clearTimeout() {}, Date: { now: () => now } };
+const screen = new Function(...Object.keys(env), "let state = { now_playing: { id: 7 } };" + part + `
+  uploadKey = "key";
+  return { applyMic, onPhone, get mic() { return mic; }, get state() { return micState; },
+    song(id) { state = { now_playing: id && { id } }; syncRecording(); },
+    finished() { doneSong = rec.song; stopRecording(true); } };`)(...Object.values(env));
+const settle = async () => { for (let i = 0; i < 9; i++) await new Promise((r) => setImmediate(r)); };
+const phone = async (on) => { screen.onPhone({ on }); if (on) plug(); await settle(); now += 60000; };
+const run = (fn) => fn().then(() => process.exit(0), (e) => { console.error(e); process.exit(1); });
+"""
+
+
+@pytest.mark.skipif(not shutil.which("node"), reason="needs node")
+@pytest.mark.parametrize("ends", ["next song", "video over", "nothing on", "record off", "sound moves", "own mic refused"])
+def test_a_phone_swapped_or_turned_off_mid_song_keeps_the_recording_in_one_piece(ends):
+    run_node(SCREEN + """
+run(async () => {
+  if (which === "own mic refused") { display.mic = true; screen.applyMic(); await settle(); answer(false); await settle(); }
+  await phone(true);
+  if (which === "own mic refused") { answer(false); await settle(); }
+  assert.deepEqual(log, ["start"]);
+  screen.onPhone({ on: false }); // a swap: off, then on
+  assert.deepEqual(log, ["start"]);
+  assert.equal(screen.mic.phone, null); // the first one's sound is gone at once
+  await phone(true);
+  assert.ok(screen.mic.phone);
+  await phone(false);
+  if (which === "own mic refused") { answer(false); await settle(); }
+  assert.deepEqual(log, ["start"]);
+  if (which === "next song") screen.song(8);
+  else if (which === "video over") screen.finished();
+  else if (which === "record off") { display.record = false; screen.applyMic(); }
+  else if (which === "sound moves") { elsewhere = true; screen.applyMic(); }
+  else screen.song(null);
+  await settle();
+  if (which === "own mic refused") { answer(false); await settle(); }
+  assert.deepEqual(log, which === "record off" ? ["start", "stop"] : ["start", "stop", "saved 7"]);
+  assert.equal(screen.mic, null); // no phone, no mic of its own: it lets go
+  assert.ok(mixers.every((m) => m.state === "closed"));
+  // The next song with a phone is a take of its own.
+  Object.assign(display, { record: true, mic: false });
+  elsewhere = false;
+  screen.song(9);
+  await phone(true);
+  screen.song(10); // the phone stays on into the next one
+  await settle();
+  assert.deepEqual(log.slice(-4), ["start", "stop", "start", "saved 9"]);
+  assert.ok(screen.mic.phone);
+});
+""", ends)
+
+
+@pytest.mark.skipif(not shutil.which("node"), reason="needs node")
+def test_turning_off_the_screens_own_mic_still_ends_the_take_and_a_phone_off_leaves_it_alone():
+    run_node(SCREEN + """
+run(async () => {
+  display.mic = true;
+  screen.applyMic(); await settle(); answer(true); await settle();
+  await phone(true); await phone(false); await phone(true); await phone(false);
+  assert.deepEqual(log, ["start"]);
+  assert.equal(screen.state, "on");
+  display.mic = false;
+  screen.applyMic(); await settle();
+  assert.deepEqual(log, ["start", "stop", "saved 7"]);
+  assert.equal(screen.mic, null);
+});
+""")
+
+
+@pytest.mark.skipif(not shutil.which("node"), reason="needs node")
+def test_a_phone_sounds_right_while_the_screens_own_mic_waits_for_an_answer():
+    run_node(SCREEN + """
+run(async () => {
+  display.record = false;
+  const set = () => mixers.at(-1).gains.map((g) => g.value), level = () => set().at(-1);
+  await phone(true);
+  const good = set();
+  await phone(false);
+  assert.equal(screen.mic, null);
+  display.mic = true;
+  screen.applyMic(); await settle();
+  assert.equal(screen.state, "waiting");
+  await phone(true);
+  assert.deepEqual(set(), good); // the echo fades, as it does without the question
+  display.mic_volume = display.phone_volume = 0; // the host's sliders work meanwhile
+  screen.applyMic(); await settle();
+  assert.notDeepEqual(set().slice(0, -1), good.slice(0, -1));
+  assert.equal(level(), 0);
+  answer(true); await settle();
+  assert.equal(screen.state, "on");
+});
+""")
+
+
+@pytest.mark.skipif(not shutil.which("node"), reason="needs node")
+def test_waiting_for_the_host_leaves_people_where_they_are_after_a_reconnect():
+    # The real sender against a server that answers "asking" to every new connection, and the page around it.
+    run_node("""
+const assert = require("assert/strict"), fs = require("fs"), dir = process.argv[1], html = fs.readFileSync(dir + "/room.html", "utf8");
+const cut = (from, to) => { const a = html.indexOf(from), b = html.indexOf(to, a); assert.ok(a > 0 && b > a, from); return html.slice(a, b); };
+const settle = async () => { for (let i = 0; i < 10; i++) await new Promise((r) => setImmediate(r)); };
+let now = 1e6;
+const seen = {}, joins = [], node = () => ({ connect() {}, disconnect() {} });
+const document = { hidden: false, addEventListener: (k, f) => { seen[k] = f; }, removeEventListener() {},
+  body: { classList: { add() {}, remove() {} } }, querySelector: () => ({}) };
+class AudioContext {
+  constructor() { this.state = "running"; this.audioWorklet = { addModule: async () => {} }; }
+  async resume() {}
+  async close() {}
+  createMediaStreamSource() { return node(); }
+}
+class WebSocket {
+  constructor() { this.readyState = 1; setImmediate(() => this.onopen && this.onopen()); }
+  send(text) {
+    if (JSON.parse(text).type !== "mic") return;
+    joins.push(JSON.parse(text));
+    setImmediate(() => this.onmessage && this.onmessage({ data: '{"type":"mic","state":"asking"}' }));
+  }
+  close() {}
+}
+const track = { readyState: "live", muted: false, stop() {} }, stream = { getTracks: () => [track], getAudioTracks: () => [track] };
+const window = { AudioContext }, env = { window, document, WebSocket, AudioContext, AnalyserNode: function () { return node(); },
+  navigator: { mediaDevices: { getUserMedia: async () => stream } },
+  crypto: require("crypto").webcrypto, location: { protocol: "http:", host: "x" }, addEventListener() {}, removeEventListener() {}, setInterval() {}, clearInterval() {},
+  setTimeout: () => 0, clearTimeout() {}, Date: { now: () => now } };
+new Function(...Object.keys(env), fs.readFileSync(dir + "/kq-phone.js", "utf8"))(...Object.values(env));
+const els = {}, $ = (id) => els[id] = els[id] || { hidden: true, focus() {}, querySelector: () => null };
+const room = new Function("document", "history", "$", `
+  const mic = { on: null, page: "opening", live: null, viewed: false, asked: true }, renderMic = () => {}, flash = () => {}, navigator = {}, hosting = false;`
+  + cut("  function heardMic(", "  function stopMic(asking)") + cut("  function openMicView()", '  addEventListener("popstate"')
+  + "return { mic, heardMic, openMicView, closeMicView };")(document, { state: null, pushState() {} }, $);
+const start = async () => {
+  room.mic.on = window.KQPhone.sender({ code: "ROOM22", token: "t", on: { state: room.heardMic, link() {}, trouble() {}, late() {} } });
+  await room.mic.on.open(); await settle();
+};
+const away = async (ms) => {
+  document.hidden = true; seen.visibilitychange(); now += ms;
+  document.hidden = false; seen.visibilitychange(); await settle();
+};
+(async () => {
+  await start();
+  assert.equal(room.mic.viewed, true); // the first answer shows the page
+  room.closeMicView();
+  await away(3000);
+  assert.equal(joins.length, 2);
+  assert.equal(room.mic.viewed, false); // back at the queue, and it stays there
+  room.heardMic({ state: "live" });
+  room.heardMic({ state: "asking" }); // the server started over and lost their place: that they should see
+  assert.equal(room.mic.viewed, true);
+  // The server can tell a reconnect from a tap, and this phone from their other one.
+  assert.deepEqual(joins.map((j) => j.back), [false, true]);
+  assert.ok(joins[0].phone && joins[0].phone === joins[1].phone);
+  await start();
+  assert.equal(joins[2].back, false);
+  assert.notEqual(joins[2].phone, joins[0].phone);
+  process.exit(0);
+})().catch((e) => { console.error(e); process.exit(1); });
+""")

@@ -55,7 +55,7 @@ body.has-video.audio-only #file { opacity: 0; }
 body.has-video.audio-only #stage-empty { display: grid; }
 body.has-video.audio-only #stage { background: var(--surface); }
 body.audio-only[data-layout="video"] #stage { background: transparent; }
-body.audio-only[data-layout="video"] #now, body.audio-only[data-layout="video"] #next { display: none; }
+body.audio-only:not(.cdg)[data-layout="video"] #now, body.audio-only:not(.cdg)[data-layout="video"] #next { display: none; }
 /* MP3+CDG: the lyrics canvas takes the stage, scaled up from its tiny 300x216. */
 #cdg { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; display: none; }
 body.has-video.cdg #cdg { display: block; }
@@ -255,7 +255,7 @@ body.quiet[data-layout="video"] #next { opacity: 0; transform: translateY(1.5vmi
 [data-layout="confidence"] #now .singer { font-size: clamp(1.4rem, 4.6vmin, 4rem); }
 [data-layout="confidence"] #now .song { font-size: var(--tv-small); }
 body:not(.has-video)[data-layout="confidence"] #now,
-body.audio-only[data-layout="confidence"] #now { visibility: hidden; }
+body.audio-only:not(.cdg)[data-layout="confidence"] #now { visibility: hidden; }
 [data-layout="confidence"] #next { align-self: center; padding-right: calc(var(--pad) * .5); }
 [data-layout="confidence"] #next .label { font-size: var(--tv-read); }
 [data-layout="confidence"] #next .name { font-size: clamp(2rem, 8vmin, 7.5rem); }

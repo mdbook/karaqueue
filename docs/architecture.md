@@ -42,4 +42,4 @@ Nobody needs a password to sing. Starting a room gives the host's browser a host
 
 ## Tests
 
-`tests/test_store.py` covers the rotation and permission rules, `tests/test_api.py` the web API and sockets, and the rest one module each. `tests/browser_smoke.py` drives every page in Chromium against a throwaway server, and `tests/readme_screenshots.py` takes the pictures in these docs the same way. `tests/phone_mic_smoke.py` runs a host, a screen and singers' phones with Chrome's fake microphone and listens to what comes out of the screen. See [CONTRIBUTING.md](../CONTRIBUTING.md).
+`tests/test_store.py` covers the rotation and permission rules, `tests/test_api.py` the web API and sockets, and the rest one module each. A few of them run a page's own script in node, on the small stand-in browser in `tests/pagebox.js`. `tests/browser_smoke.py` drives every page in Chromium against a throwaway server, and `tests/readme_screenshots.py` takes the pictures in these docs the same way. `tests/phone_mic_smoke.py` runs a host, a screen and singers' phones with Chrome's fake microphone and listens to what comes out of the screen. See [CONTRIBUTING.md](../CONTRIBUTING.md).

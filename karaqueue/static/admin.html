@@ -308,6 +308,7 @@
     if (s.env_only) input.disabled = true;
     const save = async () => {
       error.hidden = true;
+      if (s.type !== "str" && !input.value) { input.value = s.value; return; }  // emptied by a slip, not a 0
       if (!s.secret && input.value === String(s.value)) return;
       if (s.secret && !input.value) return;
       const value = s.type === "str" ? input.value : Number(input.value);
@@ -402,12 +403,18 @@
     // Starting takes a few seconds: look again until it's up or fails.
     clearTimeout(tunnelTimer);
     if (t.state === "starting") tunnelTimer = setTimeout(async () => {
-      try { render(await call("GET", "")); } catch (err) { /* the next save or reload shows it */ }
+      try {
+        const now = await call("GET", "");
+        if (!item.isConnected) return;  // redrawn meanwhile, and the new one looks again by itself
+        item.replaceWith(tunnelStatus(now));
+        filterSettings();
+      } catch (err) { /* the next save or reload shows it */ }
     }, 2000);
-    return h("div", { class: "item" },
+    const item = h("div", { class: "item" },
       h("div", { class: "item-text" }, h("span", { class: "item-label" }, "Status"),
         h("p", { class: "item-help" }, outLink(PUBLIC_DOCS + "#a-tunnel-the-easy-way", "How tunnels work"))),
       h("div", { class: "item-body" }, ...body));
+    return item;
   }
 
   function publicStatus(data) {
@@ -457,13 +464,38 @@
     return item(...lines);
   }
 
+  // The settings field someone is in, unless this answer is to what they just saved in it.
+  function fieldInUse(data) {
+    const field = document.activeElement;
+    const was = field && lastData && lastData.settings.find((s) => "set-" + s.key === field.id);
+    const now = was && data.settings.find((s) => s.key === was.key);
+    if (!now || (now.value !== was.value && field.value === String(now.value))) return null;
+    data.settings[data.settings.indexOf(now)] = Object.assign(was, now);  // the field's own save compares with `was`
+    return field;
+  }
+
+  // Swaps everything beside `stay` for `fresh`, while `stay` itself never leaves the page.
+  function swapAround(stay, fresh) {
+    const old = [...stay.parentNode.children], i = old.indexOf(stay);
+    old.forEach((el) => { if (el !== stay) el.remove(); });
+    stay.before(...fresh.slice(0, i));
+    stay.after(...fresh.slice(i + 1));
+  }
+
   function render(data) {
-    // Don't yank a field out from under someone typing in it.
+    // Don't yank a field out from under someone typing in it: the text would be lost, or saved half typed.
     const focused = document.activeElement && document.activeElement.id;
+    const field = fieldInUse(data);
     const groups = [...new Set(data.settings.map((s) => s.group))];
-    show("groups", groups.map((g) => h("section", { "aria-labelledby": "g-" + g },
+    const lists = groups.map((g) => [...data.settings.filter((s) => s.group === g).map(settingItem), extras(g, data)].filter(Boolean));
+    const sections = groups.map((g, i) => h("section", { "aria-labelledby": "g-" + g },
       h("div", { class: "section-head" }, h("h2", { id: "g-" + g }, g)),
-      h("div", { class: "panel list" }, data.settings.filter((s) => s.group === g).map(settingItem), extras(g, data)))));
+      h("div", { class: "panel list" }, lists[i])));
+    if (field) {
+      const item = field.closest(".item"), section = field.closest("section");
+      swapAround(item, lists[[...section.parentNode.children].indexOf(section)]);
+      swapAround(section, sections);
+    } else show("groups", sections);
     filterSettings();
     if (focused && $(focused)) $(focused).focus();
 
@@ -539,7 +571,7 @@
       role.onchange = () => change({ role: role.value }, p.name + " is now " + (role.value === "admin" ? "an admin" : "a host"));
       actions.push(role, h("button", { class: "ghost small", type: "button", onclick: act(async () => {
         const data = await call("POST", "/invites", { user: p.id });
-        links["user:" + p.id] = location.origin + data.link;
+        links["user:" + p.id] = { id: data.invite, url: data.link };
         render(data);
         flash("Send " + p.name + " the link below", "ok");
       }) }, "Password link"));
@@ -571,7 +603,7 @@
       h("div", { class: "actions" }, actions),
       link ? h("div", { class: "fresh-link" },
         h("p", { class: "item-help" }, "Send " + p.name + " this link to pick a new password. It works once, for a day, and signs them out everywhere."),
-        linkBox(link)) : null,
+        linkBox(link.url)) : null,
       sessions.length ? signIns(p, sessions, me) : null);
   }
 
@@ -580,9 +612,8 @@
     const mine = (kind, id) => data.sessions.filter((s) => s.kind === kind && s.account === id);
     // A link stops showing once it's used, cancelled or out of date.
     for (const key of Object.keys(links)) {
-      if (key.startsWith("user:") && !data.invites.some((i) => "user:" + i.user_id === key)) delete links[key];
+      if (!data.invites.some((i) => i.id === links[key].id)) delete links[key];
     }
-    if (links.invite && !data.invites.some((i) => i.role)) delete links.invite;
     const people = [
       ...(mine("staff", null).length ? [{ kind: "staff", id: null, name: "Admin password", role: "admin", builtin: true }] : []),
       ...data.users.map((u) => ({ ...u, kind: "staff" })),
@@ -597,7 +628,7 @@
       : h("li", { class: "empty" }, q ? "Nobody matches that." : "No accounts yet. The admin password works on its own until you add some."));
 
     show("invites", links.invite ? h("li", { class: "fresh-link" },
-      h("p", { class: "item-help" }, "Send this to the person you're inviting."), linkBox(links.invite)) : null,
+      h("p", { class: "item-help" }, "Send this to the person you're inviting."), linkBox(links.invite.url)) : null,
     data.invites.map((i) => h("li", {},
       h("div", { class: "grow" },
         h("div", {}, i.role ? "Invite for a new " + (i.role === "admin" ? "admin" : "host") : "New password for " + i.name),
@@ -614,7 +645,7 @@
   $("invite-person").onsubmit = act(async (e) => {
     e.preventDefault();
     const data = await call("POST", "/invites", { role: $("invite-role").value });
-    links.invite = location.origin + data.link;
+    links.invite = { id: data.invite, url: data.link };
     render(data);
     flash("Invite link ready to send", "ok");
   });
@@ -660,7 +691,7 @@
       h("div", { class: "grow" }, h("div", {}, f.label), h("span", {}, f.exists ? f.songs + (f.songs === 1 ? " song" : " songs") : "Not found on the server",
         f.rule ? " · names read as " + f.rule : "")),
       h("button", { class: "ghost small", type: "button", "aria-expanded": "false", onclick: (e) => namingForm(f, e.currentTarget) }, "Naming"),
-      h("button", { class: "ghost small", type: "button", onclick: act(async () => {
+      f.saved ? h("span", { class: "muted small" }, "Saved songs, set in Settings") : h("button", { class: "ghost small", type: "button", onclick: act(async () => {
         if (!confirm("Stop using " + f.path + "? Its songs leave the library, but the files stay on disk.")) return;
         renderLibrary(await call("DELETE", "/library/folders?path=" + encodeURIComponent(f.path)));
         flash("Folder removed", "ok");
@@ -748,6 +779,7 @@
     if (!more) songsShown.picked.clear();
     const data = await call("GET", "/library/songs?q=" + encodeURIComponent(q) + "&offset=" + offset);
     if (q !== $("song-filter").value.trim()) return;  // a newer search is on its way
+    if (more && offset !== songsShown.list.length) return;  // a second tap: these are in the list already
     songsShown.list = more ? songsShown.list.concat(data.songs) : data.songs;
     songsShown.total = data.total;
     renderSongs();

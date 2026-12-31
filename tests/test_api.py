@@ -1,5 +1,6 @@
 import asyncio
 import contextlib
+import json
 import time
 
 import pytest
@@ -699,3 +700,115 @@ def test_the_host_can_delete_their_own_room_and_guests_cant(tmp_path, monkeypatc
     assert client.get(url).status_code == 404
     assert not (tmp_path / code).exists()
     assert client.get(f"/api/rooms/{other['code']}").status_code == 200
+
+
+def test_a_double_tap_on_the_host_page_adds_a_song_or_singer_once(page_script):
+    client = TestClient(create_app(Store()))
+    room = client.post("/api/rooms", json={"name": "Friday"}).json()
+    code, host = room["code"], bearer(room["host_token"])
+    base = f"/api/rooms/{code}"
+    client.post(base + "/singers", headers=host, json={"name": "Alex"})
+    gets = {path: client.get(path, headers=host).json() for path in
+            ("/api/config", base + "/host", base + "/join-info", base + "/displays", base + "/waiting", base + "/phone-mic")}
+    page_script(f"""
+const gets = {json.dumps(gets)}, posts = [];
+let refuse = false;
+const page = await open("host.html", "http://party.test/r/{code}/host", {{ storage: {{ "kq:{code}": '{{"role":"host","token":"t"}}' }},
+  serve: async (c) => {{
+    if (c.method === "GET") return [200, gets[c.path] || []];
+    posts.push([c.path.slice({len(base)}), c.body]);
+    await settle();
+    return refuse ? [400, {{ detail: "No" }}] : [200, {{ id: 1, name: "Kim" }}];
+  }} }});
+const {{ $ }} = page;
+const twice = async (form) => {{ const first = $(form).submit(); await $(form).submit(); await first; await settle(); await settle(); }};
+$("title").value = "Dancing Queen";
+await twice("add");
+assert.deepEqual(posts.map((p) => [p[0], p[1].title]), [["/songs", "Dancing Queen"]]);
+$("new-singer").value = "Kim";
+await twice("add-singer");
+assert.deepEqual(posts.slice(1), [["/singers", {{ name: "Kim" }}]]);
+// Refused: what was typed stays, and it can be sent again.
+refuse = true;
+$("title").value = "Waterloo";
+await twice("add");
+assert.equal($("title").value, "Waterloo");
+refuse = false;
+await twice("add");
+assert.equal(posts.length, 4);
+""")
+
+
+def test_a_double_tap_on_remove_on_the_host_page_takes_one_song(page_script):
+    client = TestClient(create_app(Store()))
+    room = client.post("/api/rooms", json={"name": "Friday"}).json()
+    code, host = room["code"], bearer(room["host_token"])
+    base = f"/api/rooms/{code}"
+    alex = client.post(base + "/singers", headers=host, json={"name": "Alex"}).json()["singer_id"]
+    for title in ("One", "Two", "Three"):
+        client.post(base + "/songs", headers=host, json={"title": title, "singer_id": alex})
+    gets = {path: client.get(path, headers=host).json() for path in
+            ("/api/config", base + "/host", base + "/join-info", base + "/displays", base + "/waiting", base + "/phone-mic")}
+    page_script(f"""
+const gets = {json.dumps(gets)}, sent = [];
+const page = await open("host.html", "http://party.test/r/{code}/host", {{ storage: {{ "kq:{code}": '{{"role":"host","token":"t"}}' }},
+  serve: async (c) => {{
+    if (c.method === "GET") return [200, gets[c.path] || []];
+    sent.push([c.method, c.path.slice({len(base)}), c.body]);
+    const singer = gets["{base}/host"].singers[0];
+    singer.songs = singer.songs.filter((s) => c.path !== "{base}/songs/" + s.id);
+    return [200, {{}}];
+  }} }});
+const first = () => page.doc.querySelector(".songs .remove").click();
+await first();
+await page.run("refresh()");
+await settle();
+await first();  // the second tap lands on the song that moved up
+assert.equal(sent.length, 1);
+await new Promise((r) => setTimeout(r, 550));
+await first();
+assert.equal(sent.length, 2);
+// Emptied by a slip, the pause between songs goes back to what it was.
+page.$("gap").value = "";
+await page.$("gap").fire("change");
+assert.equal(sent.length, 2);
+assert.equal(String(page.$("gap").value), "0");
+""")
+
+
+@pytest.mark.parametrize("sings", [False, True])
+def test_a_signed_out_host_is_told_so_on_the_guest_page(page_script, sings):
+    client = TestClient(create_app(Store()))
+    room = client.post("/api/rooms", json={"name": "Friday"}).json()
+    code, old = room["code"], room["host_token"]
+    base = f"/api/rooms/{code}"
+    alex = client.post(base + "/singers", json={"name": "Alex"}).json()["token"]
+    new = client.post(base + "/host/reset", headers=bearer(old)).json()["host_token"]
+    asked = {key: client.get(base + "/me", headers=bearer(key)) for key in (old, new, alex)}
+    page_script(f"""
+const state = {json.dumps(client.get(base).json())}, config = {json.dumps(client.get("/api/config").json())};
+const me = {json.dumps({key: [r.status_code, r.json()] for key, r in asked.items()})};
+const singer = {json.dumps({"role": "singer", "token": alex})}, sings = {json.dumps(sings)};
+let down = false;
+const visit = (storage) => open("room.html", "http://party.test/r/{code}", {{ storage, serve: async (c) =>
+  c.path === "/api/config" ? [200, config] : c.path !== "{base}/me" ? [200, state] : down ? [502, {{}}] : me[c.key] }});
+const saved = (key) => ({{ "kq:{code}": JSON.stringify({{ role: "host", token: key }}), ...(sings && {{ "kq:{code}:singer": JSON.stringify(singer) }}) }});
+
+const out = await visit(saved("{old}"));
+const text = out.$("whoami").textContent;
+assert.equal(out.$("whoami").hidden, false);
+assert.ok(text.includes("signed out as host") && !text.includes("Open the host page"), text);
+assert.equal(text.includes("signed in as Alex"), sings);
+// The dead key is gone, and a singer on the same phone keeps their spot, also after a reload.
+assert.deepEqual(out.storage, sings ? {{ "kq:{code}": JSON.stringify(singer) }} : {{}});
+const again = await visit(out.storage);
+assert.equal(again.$("whoami").textContent, sings ? "You're signed in as Alex on this device." : "");
+assert.equal(again.$("join-card").hidden, sings);
+// A key that works stays, and so does one the server gave no real answer about.
+for (const [key, broken] of [["{new}", false], ...(sings ? [] : [["{old}", true]])]) {{
+  down = broken;
+  const host = await visit(saved(key));
+  assert.ok(host.$("whoami").textContent.includes("Open the host page"));
+  assert.equal(JSON.parse(host.storage["kq:{code}"]).token, key);
+}}
+""")

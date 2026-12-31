@@ -290,7 +290,8 @@ def run_checks(base_url, output):
         expect(admin.locator("#people")).to_contain_text("Rae")
         # Invite a host by link: they pick their own name and password, and show up signed in.
         admin.get_by_role("button", name="Make a link").click()
-        link = admin.locator("#invites .link-box input").input_value()
+        # The link is for another device, so it names this machine's network address. This server only listens here.
+        link = BASE + "/admin#" + admin.locator("#invites .link-box input").input_value().split("#")[1]
         invited_context = browser.new_context()
         invited = invited_context.new_page()
         track(invited)

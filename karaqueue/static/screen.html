@@ -155,6 +155,7 @@
     clearTimeout(askAgain);
     if (msg.retry) askAgain = setTimeout(hello, 60000);
   }
+  let welcomed = false;
   function onWelcome(msg) {
     if (msg.key) localStorage.setItem(screenKey, msg.key);
     showPairing(null);
@@ -162,6 +163,11 @@
     if (msg.settings) display.record = !!msg.settings.record;
     meters = !!msg.meters;
     onSound({ display: msg.sound, leader: msg.leader });
+    // A page that just opened starts where the show is. One that only lost its connection kept playing.
+    if (!welcomed) { welcomed = true; hear(msg.clock); catchUp(); }
+    // The server only listens to a screen that's in, so not before this.
+    report();
+    reportOutputs();
     syncRecording();
     moveOn().catch(() => {});
     retryUploads();
@@ -197,10 +203,17 @@
     applySettings(msg.settings || {});
     const ready = deck && body.classList.contains("has-video");
     switch (msg.action) {
-      case "play": if (ready) deck.play(); break;
+      case "play": if (ready) { stopCountdown(); deck.play(); } break;
       case "pause": if (ready) deck.pause(); break;
-      case "restart": if (ready) { deck.restart(); doneSong = endedSong = null; syncRecording(); } break;
-      case "seek": if (ready && Number.isFinite(msg.time)) { lastSeek = performance.now(); deck.seek(msg.time); } break;
+      case "restart": if (ready) { stopCountdown(); heard = {}; deck.restart(); doneSong = null; syncRecording(); } break;
+      case "seek": if (ready && Number.isFinite(msg.time)) {
+        const over = deck.state() === "ended";
+        stopCountdown();
+        heard = {};
+        lastSeek = performance.now();
+        deck.seek(msg.time);
+        if (over) deck.play(); // a file that ended stays stopped where you put it
+      } break;
       case "identify": identify(); break;
       case "fullscreen": goFullscreen().catch(() => showStart("fullscreen")); break;
       // Hidden inside the host page there's nothing to tap; the host page's own click counts.
@@ -370,7 +383,17 @@
     m.tail.connect(ctx.destination);
     if (display.sink) routeCtx(m);
     ctx.onstatechange = () => { if (mic === m) tellPhone(); };
+    setMixer();
     plugPhone();
+  }
+
+  // What the host set. This never waits for a wired mic: a phone may be singing into the mixer already,
+  // and a mixer nobody has set yet echoes without end.
+  function setMixer() {
+    // Until someone taps the screen, the browser keeps the sound off.
+    if (interacted && mic.ctx.state === "suspended") mic.ctx.resume();
+    mic.chain.set({ volume: display.mic_volume, reverb: display.reverb, echo: display.echo, voice: display.voice, muted: display.muted });
+    setPhone();
   }
 
   async function startMic(rate) {
@@ -384,7 +407,7 @@
       m.key = "";
       if (mic !== m) throw e;
       const again = e.name === "NotSupportedError" && e.rate && e.rate !== m.ctx.sampleRate;
-      if (again || !phone.on) stopMic();
+      if (again || !(phone.on || held())) stopMic();
       if (again) return startMic(e.rate);
       throw e;
     }
@@ -392,10 +415,11 @@
 
   function stopMic() {
     if (!mic) return;
-    stopRecording(display.record);
-    for (const open of mic.streams.values()) open.stream.getTracks().forEach((t) => t.stop());
-    closeMixer(mic);
+    const m = mic;
     mic = null;
+    stopRecording(display.record);
+    for (const open of m.streams.values()) open.stream.getTracks().forEach((t) => t.stop());
+    closeMixer(m);
   }
   function closeMixer(m) {
     if (m.out) m.out.srcObject = null;
@@ -405,6 +429,7 @@
 
   async function applyMic() {
     if (!window.AudioContext) return;
+    if (mic) setMixer();
     // The mic belongs with the sound: a screen that's following another one keeps it off.
     const want = () => canMic && display.mic && !following();
     if (want() && !(mic && mic.wired && !micStarting)) {
@@ -426,15 +451,10 @@
     }
     const phoneOn = phone.on && !following();
     if (!mic && phoneOn) openMixer();
-    else if (mic && !want() && !phoneOn) stopMic();
+    else if (mic && !want() && !phoneOn && !held()) stopMic();
     else if (mic && phoneOn && !mic.fast && !rec) reopenMixer(); // was open for wired mics only
     syncRecording();
-    if (!mic) return;
-    // Until someone taps the screen, the browser keeps the sound off.
-    if (interacted && mic.ctx.state === "suspended") mic.ctx.resume();
-    mic.chain.set({ volume: display.mic_volume, reverb: display.reverb, echo: display.echo, voice: display.voice, muted: display.muted });
-    setPhone();
-    syncMics().catch(() => flash("Couldn't open that microphone."));
+    if (mic) syncMics().catch(() => flash("Couldn't open that microphone."));
   }
 
   // ---- A singer's phone as a mic: one more strip in the same mix, so the level, balance, reverb,
@@ -457,7 +477,11 @@
     if (msg.on && !phone.on) { lowest = Infinity; creeping = reopened = 0; }
     phone.on = !!msg.on;
     phone.muted = !!msg.muted;
-    if (!phone.on) { fromPhone.drop(); plugPhone(); }
+    if (!phone.on) {
+      if (rec && micState !== "on") rec.held = true;
+      fromPhone.drop();
+      plugPhone();
+    }
     applyMic();
   }
   let plugs = 0;
@@ -482,7 +506,6 @@
     mic.wired = old.wired;
     for (const [id, open] of old.streams) mic.streams.set(id, { ...open, source: mic.ctx.createMediaStreamSource(open.stream) });
     closeMixer(old);
-    if (interacted && mic.ctx.state === "suspended") mic.ctx.resume();
   }
   // How late the computer's own sound output runs can creep up while it plays, and only a fresh one
   // brings it back down. Never in the middle of a recording, which would cut the take in two.
@@ -506,12 +529,15 @@
   const recType = window.MediaRecorder && REC_TYPES.find((t) => MediaRecorder.isTypeSupported(t));
   const MIN_TAKE_MS = 5000; // shorter than this is a false start, not a performance
   let uploadKey = null, rec = null, doneSong = null;
+  // The server keeps one take per song. So when the phone in a take goes off with no other mic on, the
+  // mixer stays open until that take is over: the next phone, or the same one, sings into the same take.
+  const held = () => !!rec && rec.held && !following();
 
   function startRecording(songId) {
     const out = mic.ctx.createMediaStreamDestination();
     mic.chain.mix.connect(out);
     const recorder = new MediaRecorder(out.stream, { mimeType: recType });
-    const take = { song: songId, recorder, out, ctx: mic.ctx, mix: mic.chain.mix, music: null, chunks: [], started: Date.now() };
+    const take = { song: songId, recorder, out, ctx: mic.ctx, mix: mic.chain.mix, music: null, chunks: [], started: Date.now(), held: false };
     recorder.ondataavailable = (e) => { if (e.data.size) take.chunks.push(e.data); };
     rec = take;
     addMusic();
@@ -544,6 +570,7 @@
     };
     if (take.recorder.state !== "inactive") take.recorder.stop();
     report();
+    if (take.held && mic) applyMic(); // closes the mixer if only this take kept it open
   }
 
   // Keeps trying until the server has the take or refuses it for good. That always ends: the server
@@ -595,7 +622,7 @@
     const np = state && state.now_playing;
     const want = display.record && mic && recType && uploadKey && np && np.id !== doneSong ? np.id : null;
     if (rec && rec.song !== want) stopRecording(display.record);
-    if (want !== null && !rec) startRecording(want);
+    if (want !== null && mic && !rec) startRecording(want); // stopping can close the mixer
   }
 
   // ---- Two players behind one small interface ("decks"): YouTube, and files from the
@@ -629,11 +656,12 @@
     refresh(); // in case downloads just got turned on
   }
 
-  let player = null, playerReady = null;
+  let player = null, playerReady = null, playerRetry = null;
   const YT_STATES = { 0: "ended", 1: "playing", 2: "paused", 3: "buffering" };
   function ensurePlayer() {
     if (!playerReady) {
-      playerReady = new Promise((resolve) => {
+      const tag = h("script", { src: "https://www.youtube.com/iframe_api" });
+      playerReady = new Promise((resolve, reject) => {
         window.onYouTubeIframeAPIReady = () => {
           player = new YT.Player("player", {
             host: "https://www.youtube-nocookie.com",
@@ -645,7 +673,16 @@
             },
           });
         };
-        document.head.append(h("script", { src: "https://www.youtube.com/iframe_api" }));
+        tag.addEventListener("error", reject);
+        setTimeout(reject, 30000); // the script can load and the player still not come up
+        document.head.append(tag);
+      }).catch(() => {
+        // Clear away what did load, so the next try starts over: YouTube's script does nothing if it finds itself.
+        tag.remove();
+        window.YT = window.onYouTubeIframeAPIReady = undefined;
+        $("player").replaceWith(h("div", { id: "player" }));
+        player = playerReady = null;
+        throw new Error("YouTube's player didn't load");
       });
     }
     return playerReady;
@@ -653,7 +690,7 @@
   const youtube = {
     kind: "youtube",
     prepare: ensurePlayer,
-    load: (np) => player.loadVideoById(np.video_id),
+    load: (np, at) => player.loadVideoById(np.video_id, at),
     play: () => player.playVideo(),
     pause: () => player.pauseVideo(),
     restart: () => { player.seekTo(0, true); player.playVideo(); },
@@ -674,20 +711,29 @@
     cdg.sync(video.currentTime);
     requestAnimationFrame(drawCdg);
   }
+  // The words get more tries, like the music below, unless the server says there are none.
+  function loadLyrics(src, tries = 20) {
+    fetch(src + "&part=cdg").then((r) => r.ok ? r.arrayBuffer() : Promise.reject(r))
+      .then((buf) => { if (video.getAttribute("src") === src) { cdg.load(buf); drawCdg(); } })
+      .catch((e) => {
+        if (video.getAttribute("src") !== src) return; // the show moved on
+        if (tries <= 1 || (e.status >= 400 && e.status < 500)) return cantPlay();
+        setTimeout(() => loadLyrics(src, tries - 1), 3000);
+      });
+  }
+  let startedAt = 0; // where in the song this page began: later than 0 when it opened mid-song
   const file = {
     kind: "file",
     prepare: () => Promise.resolve(),
-    load: (np) => {
+    load: (np, at) => {
       body.classList.remove("audio-only");
       const src = np.file; // a signed link from the server, so it already has a query string
       body.classList.toggle("cdg", !!np.cdg);
       cdg.clear();
-      if (np.cdg) {
-        fetch(src + "&part=cdg").then((r) => r.ok ? r.arrayBuffer() : Promise.reject())
-          .then((buf) => { if (video.getAttribute("src") === src) { cdg.load(buf); drawCdg(); } })
-          .catch(cantPlay);
-      }
+      if (np.cdg) loadLyrics(src);
       video.src = src;
+      startedAt = at;
+      if (at) video.currentTime = at; // set before the file has loaded, it starts there
       video.play().catch(() => {});
     },
     play: () => video.play().catch(() => {}),
@@ -697,7 +743,7 @@
     stop: () => { video.pause(); video.removeAttribute("src"); video.load(); body.classList.remove("audio-only", "cdg"); cdg.clear(); },
     state: () => !video.currentSrc ? "idle" : video.ended ? "ended" : video.paused ? "paused"
       : video.readyState < 3 ? "buffering" : "playing",
-    unstarted: () => video.paused && video.currentTime === 0,
+    unstarted: () => video.paused && Math.abs(video.currentTime - startedAt) < 0.1,
     time: () => video.currentTime,
     duration: () => Number.isFinite(video.duration) ? video.duration : null,
     audio: (volume, muted) => { video.volume = volume / 100; video.muted = muted; },
@@ -797,6 +843,24 @@
   }
   setInterval(sendClock, 1000);
 
+  // Where the show is, by the leader's last clock. A song this page loads while it's already on starts
+  // there: this page may be the leader itself from here on, and then the others follow it.
+  let heard = {};
+  function hear(msg) {
+    if (msg && msg.time != null && ["playing", "paused"].includes(msg.state)) heard = { ...msg, at: performance.now() };
+  }
+  function showTime(song) {
+    const age = (performance.now() - heard.at) / 1000;
+    if (heard.song !== song || !(age < 10)) return null;
+    return heard.time + (heard.state === "playing" ? age : 0);
+  }
+  function catchUp() {
+    const at = showTime(loadedSong);
+    if (at === null || Math.abs(deck.time() - at) < 0.35) return;
+    lastSeek = performance.now();
+    deck.seek(at);
+  }
+
   let drift = null, clockAt = 0; // how far off the leader this page was at its last clock, for the lyrics view
   function onClock(msg) {
     if (monitor) leaderId = msg.display; // the server only sends a lyrics view the leader's clock
@@ -804,6 +868,7 @@
     if (msg.display === soundFrom()) soundSince = performance.now();
     checkFollowing();
     if (msg.display !== leaderId) return;
+    hear(msg);
     const np = state && state.now_playing;
     if (!deck || !np || msg.song !== np.id || loadedSong !== np.id || !body.classList.contains("has-video")
         || (deck === youtube && !player)) return;
@@ -822,6 +887,9 @@
 
   function deckFor(np) {
     if (!np || !VIDEO_LAYOUTS.includes(display.layout)) return null;
+    // A song that's already on in YouTube's player stays there while a failed download gets another
+    // try, unless YouTube won't play it.
+    if (deck === youtube && loadedSong === np.id && !playError) return youtube;
     // A YouTube song the server already downloaded ("file") plays like a library song. One it's
     // still fetching waits for the file: YouTube's own player is only for when downloads are off,
     // or the download failed.
@@ -845,12 +913,26 @@
       }
     }
     if (!want) { report(); return; }
-    await want.prepare();
+    try {
+      await want.prepare();
+    } catch {
+      if (mine !== syncs) return;
+      stuck("YouTube can't be reached right now. This screen keeps trying. The host can press Next.",
+        "This screen can't reach YouTube right now. It keeps trying, or press Next.");
+      clearTimeout(playerRetry);
+      playerRetry = setTimeout(syncVideo, 10000);
+      return;
+    }
     if (mine !== syncs) return; // a newer update already took over
     deck = want;
     applyAudio();
-    if (np.id !== loadedSong) { loadedSong = np.id; pausedByLayout = false; deck.load(np); }
-    else if (pausedByLayout) { pausedByLayout = false; deck.play(); }
+    if (np.id !== loadedSong) {
+      loadedSong = np.id;
+      pausedByLayout = false;
+      playError = null; // a fresh try
+      showStuck();
+      deck.load(np, showTime(np.id) || 0);
+    } else if (pausedByLayout) { pausedByLayout = false; catchUp(); deck.play(); }
   }
 
   const playing = () => deck && body.classList.contains("has-video") && deck.state() === "playing";
@@ -889,29 +971,38 @@
   }
   setInterval(() => moveOn().catch(() => {}), 5000);
 
+  // Raised by each end of a song, and when the host plays the song on: only the newest countdown counts.
+  let countdown = 0;
+  function stopCountdown() {
+    countdown++;
+    endedSong = null;
+    $("gap").hidden = true;
+  }
+
   const finished = act(async () => {
     if (monitor) return;
     if (rec) { doneSong = rec.song; stopRecording(true); }
     if (loadedSong === null) return;
-    const ended = loadedSong;
-    await breather(ended);
-    if (loadedSong !== ended) return; // the host moved on while it counted down
+    const ended = loadedSong, mine = ++countdown;
+    await breather(ended, mine);
+    if (loadedSong !== ended || mine !== countdown) return; // the host moved on or played it again while it counted down
     endedSong = ended;
     await moveOn();
   });
 
   // The host's pause between songs: a countdown over the picture before the show moves on. If the
   // show moves on without this screen in the meantime (the host pressed Next), the countdown ends.
-  async function breather(song) {
+  // With nobody next it waits quietly: someone may still add a song.
+  async function breather(song, mine) {
     const gap = (state && state.options && state.options.gap) || 0;
-    const up = state && state.up_next;
     const el = $("gap");
-    for (let left = gap; left > 0 && loadedSong === song; left--) {
-      el.textContent = (up ? up.singer + " is up in " : "Next song in ") + left;
-      el.hidden = false;
+    for (let left = gap; left > 0 && loadedSong === song && mine === countdown; left--) {
+      const up = state && state.up_next; // can change while it counts
+      if (up) el.textContent = up.singer + " is up in " + left;
+      el.hidden = !up;
       await new Promise((r) => setTimeout(r, 1000));
     }
-    el.hidden = true;
+    if (mine === countdown) el.hidden = true;
   }
 
   // A thin line along the bottom edge showing how far into the song it is.
@@ -1168,7 +1259,7 @@
     onopen: (ws) => {
       sock = ws;
       if (monitor) return send({ type: "monitor", token: (keys.get(code + ":singer") || keys.get(code) || {}).token });
-      hello(); report(); reportOutputs(); applyMic();
+      hello(); applyMic();
     },
     onmessage: (msg) => {
       if (msg.type === "command") onCommand(msg);
