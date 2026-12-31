@@ -1,3 +1,6 @@
+import io
+import json
+
 import pytest
 from fastapi.testclient import TestClient
 
@@ -36,6 +39,14 @@ def test_video_id_rejects_everything_else(value):
 def test_blank_means_no_video():
     assert youtube.video_id("  ") is None
     assert youtube.video_id(None) is None
+
+
+def test_search_results_read_as_plain_text(monkeypatch):
+    answer = {"items": [{"id": {"videoId": ID}, "snippet": {
+        "title": "Journey - Don&#39;t Stop Believin&#39;", "channelTitle": "Rock &amp; Pop", "thumbnails": {}}}]}
+    monkeypatch.setattr(youtube.urllib.request, "urlopen", lambda url, timeout: io.BytesIO(json.dumps(answer).encode()))
+    [hit] = youtube.search("key", "journey")
+    assert (hit["title"], hit["channel"]) == ("Journey - Don't Stop Believin'", "Rock & Pop")
 
 
 def test_songs_carry_their_video(monkeypatch):

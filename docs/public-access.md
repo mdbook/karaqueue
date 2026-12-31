@@ -23,7 +23,7 @@ On the admin page, under Settings, Tunnel, pick one:
 - **Cloudflare named tunnel.** An address on your own domain that stays the same. Make a tunnel in the [Cloudflare dashboard](https://one.dash.cloudflare.com/) (Networks, Tunnels), give it a public hostname pointing at `http://localhost:8000`, then paste its token into Cloudflare tunnel token and the hostname into Tunnel hostname.
 - **Tailscale Funnel.** A `ts.net` address that stays the same, free for personal use. Install [Tailscale](https://tailscale.com/download) and sign in on this machine first. The first time, the admin page shows a link to allow Funnel for it.
 
-The Tunnel status under the setting shows the address once it's up, with a QR code to try from a phone. While it's up, join links and QR codes everywhere use it, even over a Public address you set yourself. If the tunnel program stops, KaraQueue starts it again, waiting a little longer each time.
+The Tunnel status under the setting shows the address once it's up, with a QR code to try from a phone. While it's up, join links and QR codes everywhere use it, even over a Public address you set yourself. TVs and host pages that are already open switch to it on their own. If the tunnel program stops, KaraQueue starts it again, waiting a little longer each time.
 
 In Docker, the image doesn't include cloudflared or tailscale. Run the tunnel as its own container instead, like [cloudflared's](https://hub.docker.com/r/cloudflare/cloudflared), and set Public address to its https address.
 

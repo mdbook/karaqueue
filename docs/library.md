@@ -2,7 +2,7 @@
 
 Got a folder of karaoke videos? Set `KARAQUEUE_MEDIA_DIR` to it and guests can search it from the request form. Songs play straight from your server, so the party keeps going with no internet at all.
 
-KaraQueue reads the song and artist from file names shaped like `Artist - Song.mp4`, and ignores disc codes (`SC8123-05 - Artist - Song.mp4`) and tags like `(Karaoke Version)`. Subfolders are fine. New files show up within a minute.
+KaraQueue reads the song and artist from file names shaped like `Artist - Song.mp4`, and ignores disc codes (`SC8123-05 - Artist - Song.mp4`) and tags like `(Karaoke Version)`. Subfolders are fine. New files show up within a minute, or a little later if the library is big and on a network drive. Searching doesn't mind capitals, accents or apostrophes.
 
 What it plays:
 
@@ -41,7 +41,7 @@ Install [yt-dlp](https://github.com/yt-dlp/yt-dlp) with a JavaScript runtime (`p
 
 ## Saving songs into the library
 
-The downloads folder is a cache: it trims the songs played longest ago. To keep a song for good, save it into the library. With yt-dlp installed and a library folder the server can write to, the admin page's Library tab and the host page's Add a song view both get a Save songs box: search YouTube or paste a link, check the title and artist, and Save. Songs download one at a time, show up in the library a moment later, and from then on guests find them in library search like any other song, with no internet needed.
+The downloads folder is a cache: it trims the songs played or queued longest ago. To keep a song for good, save it into the library. With yt-dlp installed and a library folder the server can write to, the admin page's Library tab and the host page's Add a song view both get a Save songs box: search YouTube or paste a link, check the title and artist, and Save. Songs download one at a time, show up in the library a moment later, and from then on guests find them in library search like any other song, with no internet needed.
 
 The Docker setup mounts `./songs` read-only, so the box stays hidden there at first. To turn it on, set `KARAQUEUE_SAVE_DIR=/data/saved` in `.env` and run `docker compose up -d`, or drop `:ro` from the songs mount in `compose.yaml` and let the container's user (uid 1000) write to the folder.
 

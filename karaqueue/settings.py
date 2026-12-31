@@ -74,7 +74,7 @@ SETTINGS = [
     ("downloads_dir", str, "", "YouTube", "Downloads folder",
      "Where yt-dlp keeps downloaded songs. Empty turns downloading off."),
     ("downloads_max_gb", float, 10.0, "YouTube", "Downloads folder size (GB)",
-     "The songs played longest ago go first."),
+     "The songs played or queued longest ago go first."),
     ("downloads_song_mb", int, 500, "YouTube", "Biggest downloaded song (MB)",
      "A download that gets bigger than this is stopped and deleted. A four minute 1080p video is about 60. "
      "The server also always leaves 1 GB of the disk free."),

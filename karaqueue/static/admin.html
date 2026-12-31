@@ -877,7 +877,7 @@
     show("downloads", files.length ? files.map((f) => h("li", {},
       h("div", { class: "grow" },
         h("div", {}, f.title || f.video_id, f.artist ? h("span", { class: "muted" }, " · " + f.artist) : null),
-        h("span", {}, [size(f.bytes), f.played_at ? "played " + ago(f.played_at) : null].filter(Boolean).join(" · "))),
+        h("span", {}, [size(f.bytes), f.played_at ? "last used " + ago(f.played_at) : null].filter(Boolean).join(" · "))),
       h("button", { class: "danger small", type: "button", onclick: act(async () => {
         await call("DELETE", "/downloads/" + encodeURIComponent(f.video_id));
         flash("Deleted " + (f.title || f.video_id), "ok");

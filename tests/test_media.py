@@ -1,7 +1,9 @@
+import os
 import shutil
 import subprocess
 import threading
 import time
+import unicodedata
 import zipfile
 from urllib.parse import unquote
 
@@ -9,6 +11,7 @@ import anyio
 import pytest
 from fastapi.testclient import TestClient
 
+from karaqueue import media
 from karaqueue.app import STATIC, create_app
 from karaqueue.media import Library, by_rule, naming_rule, parse
 from karaqueue.store import Store
@@ -18,6 +21,14 @@ def test_file_names_become_title_and_artist():
     assert parse("Toto - Africa (Karaoke Version).mp4") == ("Africa", "Toto")
     assert parse("SC8123-05 - Journey - Don't Stop Believin' [Karaoke].mp4") == ("Don't Stop Believin'", "Journey")
     assert parse("Bohemian_Rhapsody.webm") == ("Bohemian Rhapsody", "")
+
+
+def test_bands_with_a_number_are_not_disc_codes():
+    assert parse("UB40 - Red Red Wine - Live.mp4") == ("Red Red Wine - Live", "UB40")
+    assert parse("U2 - One - Live.mp4") == ("One - Live", "U2")
+    assert parse("Blink 182 - All The Small Things - Live.mp4") == ("All The Small Things - Live", "Blink 182")
+    for code in ("SC8123-05", "SF001-01", "CB30-07", "SC 8123-05", "SC8123", "THM0512A"):
+        assert parse(f"{code} - Journey - Faithfully.mp4") == ("Faithfully", "Journey"), code
 
 
 def test_naming_rules_read_names_in_one_pass():
@@ -49,6 +60,144 @@ def test_library_only_serves_what_it_listed(tmp_path):
     assert library.search("secret") == []
     assert library.path("notes.txt") is None
     assert library.path("../etc/passwd") is None
+
+
+def test_search_doesnt_mind_apostrophes_accents_or_capitals(tmp_path):
+    (tmp_path / "Journey - Don't Stop Believin'.mp4").write_bytes(b"x")
+    (tmp_path / unicodedata.normalize("NFD", "Beyonc\u00e9 - Halo.mp4")).write_bytes(b"x")  # as copied from a Mac
+    library = Library(str(tmp_path))
+    found = lambda q: [e["title"] for e in library.search(q)]
+    for query in ("don\u2019t stop", "DON'T STOP", "dont stop", "don\u00b4t stop"):  # iPhones type the first one
+        assert found(query) == ["Don't Stop Believin'"], query
+        assert library.songs(query)["total"] == 1
+    assert found("beyonc\u00e9") == found("beyonce") == found("BEYONC\u00c9") == ["Halo"]
+    assert found("\u2019") == found(" ") == []
+    # A fix is found by its new name.
+    library.rename("Journey - Don't Stop Believin'.mp4", "S\u00e9parons-nous", "Journey")
+    assert found("separons") == ["S\u00e9parons-nous"]
+    assert library.songs("file")["total"] == 2  # the admin's filter still reads the kind of song
+
+
+def old_named_file(folder):
+    """A song named on an old Windows PC: the \u00e9 is one byte, which isn't UTF-8."""
+    try:
+        with open(os.fsencode(folder) + b"/Beyonc\xe9 - Halo.mp3", "wb") as f:
+            f.write(b"old name")
+    except OSError:
+        pytest.skip("this disk only takes UTF-8 names")
+
+
+def test_a_file_name_that_isnt_utf8_is_listed_and_plays(tmp_path, monkeypatch):
+    old_named_file(tmp_path)
+    (tmp_path / "Beyonc\u00e9 - Halo.mp3").write_bytes(b"new name")
+    monkeypatch.setenv("KARAQUEUE_MEDIA_DIR", str(tmp_path))
+    client = TestClient(create_app(Store()))
+    room = client.post("/api/rooms", json={"name": "Friday"}).json()
+    code, host = room["code"], {"Authorization": "Bearer " + room["host_token"]}
+    hits = client.get(f"/api/rooms/{code}/library?q=halo", headers=host).json()
+    assert [(h["title"], h["artist"]) for h in hits] == [("Halo", "Beyonc\u00e9")] * 2
+    played = {client.get(client.app.state.song_link("media", h["id"], code)).content for h in hits}
+    assert played == {b"old name", b"new name"}  # two files, each with an id of its own
+
+
+def zipped_song(path, part=b"x"):
+    with zipfile.ZipFile(path, "w") as z:
+        z.writestr("track.mp3", part)
+        z.writestr("track.cdg", part)
+
+
+def test_a_new_look_only_opens_zips_that_changed(tmp_path, monkeypatch):
+    zipped_song(tmp_path / "Queen - One.zip")
+    zipped_song(tmp_path / "Queen - Two.zip")
+    (tmp_path / "Queen - Broken.zip").write_bytes(b"still being copied")
+    opened, real = [], media.zip_pair
+    monkeypatch.setattr(media, "zip_pair", lambda path: opened.append(path.name) or real(path))
+    library = Library(str(tmp_path))
+    assert library.counts() == {"zip": 2} and len(opened) == 3
+    opened.clear()
+    zipped_song(tmp_path / "Queen - Two.zip", b"a longer song")
+    assert library.counts(rescan=True) == {"zip": 2}
+    assert sorted(opened) == ["Queen - Broken.zip", "Queen - Two.zip"]
+
+
+def test_the_song_thats_on_doesnt_wait_for_a_slow_look_at_the_folders(tmp_path, monkeypatch):
+    for name in ("Queen - One.mp4", "ABBA - SOS.mp4"):
+        (tmp_path / name).write_bytes(b"x")
+    library = Library(str(tmp_path))
+    library.search("queen")
+    monkeypatch.setattr(media, "PATIENCE", 0.05)
+    slow, walk = threading.Event(), os.walk
+
+    def slow_walk(root):
+        found = list(walk(root))
+        slow.wait(10)  # a network drive taking its time
+        return found
+    monkeypatch.setattr(media.os, "walk", slow_walk)
+    (tmp_path / "Toto - Africa.mp4").write_bytes(b"x")
+    library.scanned -= 61
+    started = time.monotonic()
+    assert library.get("Queen - One.mp4") and library.search("abba")
+    assert time.monotonic() - started < 2
+    # What an admin changes meanwhile isn't undone when that look ends.
+    changes = [threading.Thread(target=library.rename, args=("Queen - One.mp4", "Another One", "Queen")),
+               threading.Thread(target=library.delete, args=("ABBA - SOS.mp4",))]
+    for change in changes:
+        change.start()
+    # Neither is a look somebody asked for: this one missed whatever changed since it began.
+    library.scanned = 0.0
+    slow.set()
+    for change in changes:
+        change.join(10)
+    assert [s["title"] for s in library.songs()["songs"]] == ["Another One", "Africa"]
+
+
+def test_a_small_library_is_looked_at_again_before_the_answer(tmp_path, monkeypatch):
+    monkeypatch.setattr(media, "PATIENCE", 10)  # a busy test machine isn't a small one
+    library = Library(str(tmp_path))
+    assert library.search("africa") == []
+    (tmp_path / "Toto - Africa.mp4").write_bytes(b"x")
+    assert library.search("africa") == []  # not every time: once a minute
+    library.scanned -= 61
+    assert len(library.search("africa")) == 1
+
+
+def test_a_queued_song_still_plays_when_another_folder_is_removed(tmp_path):
+    for name in ("Karaoke/Queen - One.mp4", "Karaoke/Karaoke/Queen - Two.mp4", "Extra/ABBA - SOS.mp4"):
+        (tmp_path / name).parent.mkdir(exist_ok=True)
+        (tmp_path / name).write_bytes(b"x")
+    both = Library(os.pathsep.join([str(tmp_path / "Karaoke"), str(tmp_path / "Extra")]))
+    one = Library(str(tmp_path / "Karaoke"))
+    for song in both.search("queen"):
+        assert one.path(song["id"]) == both.path(song["id"])
+    assert one.get("Extra/ABBA - SOS.mp4") is None
+    # A folder inside it with the same name isn't mistaken for the prefix.
+    assert one.get("Karaoke/Queen - Two.mp4")["title"] == "Two"
+
+
+def test_the_room_says_when_the_song_thats_on_has_lost_its_file(tmp_path, monkeypatch):
+    song = tmp_path / "Toto - Africa.mp4"
+    song.write_bytes(b"x")
+    monkeypatch.setenv("KARAQUEUE_MEDIA_DIR", str(tmp_path))
+    made = []
+    monkeypatch.setattr("karaqueue.app.Library", lambda *a, **k: made.append(Library(*a, **k)) or made[-1])
+    client = TestClient(create_app(Store()))
+    room = client.post("/api/rooms", json={"name": "Friday"}).json()
+    code, host = room["code"], {"Authorization": "Bearer " + room["host_token"]}
+    singer = client.post(f"/api/rooms/{code}/singers", json={"name": "Alex"}).json()["singer_id"]
+    for title, file in (("Africa", song.name), ("Without a video", None)):
+        client.post(f"/api/rooms/{code}/songs", headers=host,
+                    json={"title": title, "artist": "Toto", "media": file, "singer_id": singer})
+    client.post(f"/api/rooms/{code}/next", headers=host)
+    now = lambda: client.get(f"/api/rooms/{code}").json()["now_playing"]
+    assert "file" in now() and "missing" not in now()
+    song.unlink()
+    made[-1].scanned = 0.0  # a minute later
+    assert now()["missing"] is True and "file" not in now()
+    song.write_bytes(b"x")  # the drive is back
+    made[-1].scanned = 0.0
+    assert "file" in now() and "missing" not in now()
+    client.post(f"/api/rooms/{code}/next", headers=host)
+    assert "missing" not in now()  # a song that never had a file isn't missing one
 
 
 def test_queue_a_song_from_the_library(tmp_path, monkeypatch):

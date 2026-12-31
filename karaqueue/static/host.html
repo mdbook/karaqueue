@@ -1315,43 +1315,54 @@
   // Chromecast and other presentation displays: the cast page is just another screen,
   // so it says hello on its own and shows up in the list like any TV.
   // Chrome renders the page itself and streams it, so even a localhost link casts fine.
-  let castRequest = null;
+  let castRequest = null, castUrl = null;
   async function castScreen() {
     try { await castRequest.start(); }
     catch (e) { if (e.name !== "AbortError" && e.name !== "NotAllowedError") flash("Couldn't cast: " + (e.message || "no display answered")); }
   }
 
-  async function findLaunchers() {
-    // The screen link must be https too (set KARAQUEUE_PUBLIC_URL behind a proxy), or there's no Cast button.
-    if (window.PresentationRequest && window.isSecureContext) {
-      try { castRequest = new PresentationRequest([screenUrl]); } catch (_) { castRequest = null; }
-    }
+  function findMonitors() {
     if (window.isSecureContext && "getScreenDetails" in window) {
       // Only offer the button when there's more than one monitor (no permission needed to ask that).
       const many = () => { $("open-monitor").hidden = !window.screen.isExtended; };
       many();
       window.screen.addEventListener?.("change", many);
     }
-    if (castRequest) {
-      try {
-        const availability = await castRequest.getAvailability();
-        const sync = () => { $("cast").hidden = !availability.value; };
-        sync();
-        availability.onchange = sync;
-      } catch { /* no background discovery here; leave the button hidden */ }
-    }
   }
 
+  // A cast request is for one address, so a new address needs a new one.
+  async function findCast() {
+    // The screen link must be https too (set KARAQUEUE_PUBLIC_URL behind a proxy), or there's no Cast button.
+    if (!window.PresentationRequest || !window.isSecureContext || castUrl === screenUrl) return;
+    castUrl = screenUrl;
+    $("cast").hidden = true;
+    let request = null;
+    try { request = new PresentationRequest([screenUrl]); } catch (_) { /* no Cast button */ }
+    castRequest = request;
+    if (!request) return;
+    try {
+      const availability = await request.getAvailability();
+      const sync = () => { if (request === castRequest) $("cast").hidden = !availability.value; };
+      sync();
+      availability.onchange = sync;
+    } catch { /* no background discovery here; leave the button hidden */ }
+  }
+
+  // The address guests join at can change under an open page: a tunnel comes up, or gets a new one when it
+  // or the server starts again. So this keeps asking.
+  let joinLink = null;
   async function loadJoinInfo() {
     try {
       const info = await api("GET", base + "/join-info");
-      guestUrl = info.link;
+      if (info.link === joinLink) return;
+      joinLink = guestUrl = info.link;
       $("invite-qr").innerHTML = info.qr_svg; // Server-generated QR markup.
       $("local-warning").hidden = !info.local;
       screenUrl = info.home + "/r/" + code + "/screen";
-    } catch (_) { /* the local origin is a fine fallback */ }
+    } catch (_) { /* the local origin, or the last address, is a fine fallback */ }
     document.querySelectorAll(".screen-url").forEach((el) => { el.textContent = screenUrl.replace(/^https?:\/\//, ""); });
     document.querySelectorAll(".screen-here").forEach((el) => { el.href = "/r/" + code + "/screen"; });
+    findCast();
   }
 
   async function loadConfig() {
@@ -1550,7 +1561,9 @@
   switchView(location.hash.slice(1));
   $("guest-view").href = "/r/" + code;
   $("copy-guest").onclick = act(async () => { await copyText(guestUrl); flash("Guest link copied", "ok"); });
-  loadJoinInfo().then(findLaunchers);
+  loadJoinInfo();
+  setInterval(loadJoinInfo, 20000);
+  findMonitors();
   loadConfig();
   // Live mic meters come over the socket while this page is in view.
   let liveSock = null;

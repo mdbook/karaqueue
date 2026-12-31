@@ -653,6 +653,7 @@
     if (on) $("stuck").textContent = playError.tv;
   }
   const cantPlay = () => stuck("This song can't play here. The host can press Next.", "This song can't play on this screen. Press Next.");
+  const NO_FILE = "The server can't find this song's file. The host can press Next.";
 
   // 101 and 150: the video's owner doesn't let it play outside youtube.com, common for karaoke channels.
   function youtubeError(e) {
@@ -898,6 +899,8 @@
     // A song that's already on in YouTube's player stays there while a failed download gets another
     // try, unless YouTube won't play it.
     if (deck === youtube && loadedSong === np.id && !playError) return youtube;
+    // Its file went away mid-song: what this page already loaded may well play to the end.
+    if (np.missing && deck === file && loadedSong === np.id && !playError) return file;
     // A YouTube song the server already downloaded ("file") plays like a library song. One it's
     // still fetching waits for the file: YouTube's own player is only for when downloads are off,
     // or the download failed.
@@ -909,10 +912,11 @@
     const mine = ++syncs;
     const np = state && state.now_playing;
     const want = deckFor(np);
+    const missing = !want && np && np.missing && VIDEO_LAYOUTS.includes(display.layout);
     body.classList.toggle("has-video", !!want);
     if (want) body.dataset.source = want.kind;
     if (deck && loadedSong !== null && (!want || want !== deck || np.id !== loadedSong)) {
-      const sameSong = np && np.id === loadedSong && (np.media || np.video_id);
+      const sameSong = np && np.id === loadedSong && (np.media || np.video_id) && !missing;
       if (!want && sameSong) {
         // Same song, just a layout without video: pause so switching back picks up where it was.
         if (["playing", "buffering"].includes(deck.state())) { deck.pause(); pausedByLayout = true; }
@@ -920,6 +924,9 @@
         deck.stop(); loadedSong = null; pausedByLayout = false;
       }
     }
+    // A drive that dropped out can come back, and then the song starts after all.
+    if (missing) return stuck(NO_FILE, "The server can't find this song's file. Press Next.");
+    if (playError && playError.tv === NO_FILE) { playError = null; showStuck(); }
     if (!want) { report(); return; }
     try {
       await want.prepare();
@@ -1140,8 +1147,8 @@
     }
   }
 
-  // While the server fetches the song that's on, check back every few seconds for the file. Turned away or
-  // failed while the socket is up, nothing else would make the screen ask again, so it does so itself.
+  // While the server fetches the song that's on, or can't find its file, check back every few seconds. Turned
+  // away or failed while the socket is up, nothing else would make the screen ask again, so it does so itself.
   let gettingTimer = null, asks = 0, shown = 0;
   const refresh = act(async () => {
     const mine = ++asks;
@@ -1161,7 +1168,8 @@
     render();
     showStuck();
     clearTimeout(gettingTimer);
-    if (state.now_playing && state.now_playing.download === "pending") gettingTimer = setTimeout(refresh, 3000);
+    const np = state.now_playing;
+    if (np && (np.download === "pending" || np.missing)) gettingTimer = setTimeout(refresh, 3000);
     await syncVideo();
     syncRecording();
   });
@@ -1185,12 +1193,23 @@
     $("gone").replaceChildren(h("h1", {}, "The host removed this screen"), h("p", {}, "Reload to use it again."));
   }
 
-  fetch("/api/rooms/" + code + "/join-info", { headers: roomHeaders() }).then((r) => r.ok ? r.json() : null).then((info) => {
-    if (!info) return;
-    $("join-url").textContent = info.home.replace(/^https?:\/\//, "");
-    $("qr").innerHTML = info.qr_svg; // server-generated SVG, no user text in it
-    if (info.local) $("join-scan").textContent = "This screen is open at localhost, so phones can't join from it. Open it at this computer's network address.";
-  });
+  // The address guests join at can change under an open page: a tunnel comes up, or gets a new one when it
+  // or the server starts again. So this keeps asking.
+  let joinLink = null;
+  const scanLine = $("join-scan").textContent;
+  function loadJoinInfo() {
+    if (!$("gone").hidden) return;
+    fetch("/api/rooms/" + code + "/join-info", { headers: roomHeaders() }).then((r) => r.ok ? r.json() : null).then((info) => {
+      if (!info || info.link === joinLink) return;
+      joinLink = info.link;
+      $("join-url").textContent = info.home.replace(/^https?:\/\//, "");
+      $("qr").innerHTML = info.qr_svg; // server-generated SVG, no user text in it
+      $("join-scan").textContent = info.local
+        ? "This screen is open at localhost, so phones can't join from it. Open it at this computer's network address." : scanLine;
+    }).catch(() => {}); // the next one may get through
+  }
+  loadJoinInfo();
+  setInterval(loadJoinInfo, 20000);
 
   // ---- The tap-to-start overlay, identify, the name badge, full screen. ----
   // The host page's own click is the tap for its hidden sound screen.

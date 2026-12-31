@@ -180,7 +180,7 @@ class Downloads:
         self._check_disk()
 
     def touch(self, path: Path) -> None:
-        # Playing a file marks it recently used, so the cache trims the ones nobody sings.
+        # Playing or queueing a file marks it recently used, so the cache trims the ones nobody sings.
         try:
             os.utime(path)
         except OSError:
@@ -199,7 +199,7 @@ class Downloads:
                 "max_bytes": self.max_bytes, "pending": len(self.pending)}
 
     def songs(self) -> list:
-        """Every downloaded song, most recently played first."""
+        """Every downloaded song, most recently played or queued first."""
         files = []
         for path in self._files():
             stat = path.stat()

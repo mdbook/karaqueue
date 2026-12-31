@@ -690,7 +690,10 @@ def create_app(store: Optional[Store] = None) -> FastAPI:
                 np["file"] = song_link("downloads", np["video_id"], state["code"])
             else:
                 np["download"] = status or "pending"  # "failed": the screen tries YouTube's player
-        entry = lib.get(np.get("media")) if lib and np and np.get("media") else None
+        media = np.get("media") if np else None
+        entry = lib.get(media) if lib and media else None
+        if media and not entry:
+            np["missing"] = True  # deleted, or its drive dropped out: the screen says so
         if entry:
             np["file"] = song_link("media", np["media"], state["code"])
             if entry["kind"] in ("cdg", "zip"):
@@ -821,6 +824,10 @@ def create_app(store: Optional[Store] = None) -> FastAPI:
                 raise Error("That song isn't in the library anymore", 400)
             video = youtube.video_id(body.video)
             song = store.add_song(code, tok, body.title, body.artist, body.singer_id, video, body.media or None)
+            dl = downloads()
+            here = dl.ready(video) if dl else None
+            if here:
+                dl.touch(here)  # so a full downloads folder doesn't drop it before its turn
             rerank(code, playing=((store.state(code)["now_playing"] or {}).get("video_id")))
             return song
         return await changed(code, await asyncio.to_thread(add))
@@ -1398,7 +1405,7 @@ def create_app(store: Optional[Store] = None) -> FastAPI:
         artist, entry = " ".join((body.artist or "").split())[:200], lib.get(body.id)
         if entry is None:
             raise Error("That song isn't in the library anymore", 404)
-        store.save_library_edit(str(entry["path"]), title, artist)  # saved first, so a fix shown is a fix kept
+        store.save_library_edit(entry["file"], title, artist)  # saved first, so a fix shown is a fix kept
         try:
             entry = lib.rename(entry["id"], title, artist)
         except KeyError:  # deleted a moment ago
@@ -1429,7 +1436,7 @@ def create_app(store: Optional[Store] = None) -> FastAPI:
                 title = None
             plan.append((entry, title, new_artist))
         # Saved first, so fixes shown are fixes kept.
-        store.save_library_edits([(str(entry["path"]), title, artist) for entry, title, artist in plan])
+        store.save_library_edits([(entry["file"], title, artist) for entry, title, artist in plan])
         fixed = []
         for song, title, artist in [(entry["id"], title, artist) for entry, title, artist in plan]:
             try:
@@ -1477,12 +1484,12 @@ def create_app(store: Optional[Store] = None) -> FastAPI:
     @app.delete("/api/admin/library/songs", dependencies=[Depends(admin)])
     def admin_delete_song(id: str):
         try:
-            path = the_library().delete(id)
+            file = the_library().delete(id)
         except OSError:
             raise Error("The server can't delete that file. Is the folder read-only?", 409)
-        if path is None:
+        if file is None:
             raise Error("That song isn't in the library anymore", 404)
-        store.save_library_edit(path, None)
+        store.save_library_edit(file, None)
         return {"ok": True}
 
     @app.get("/api/admin/downloads", dependencies=[Depends(admin)])

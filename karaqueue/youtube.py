@@ -1,6 +1,7 @@
 """YouTube helpers: pull a video id out of whatever people paste, and optional search."""
 from __future__ import annotations
 
+import html
 import json
 import re
 import urllib.parse
@@ -52,9 +53,10 @@ def search(api_key: str, query: str, suffix: str = "karaoke", limit: int = 8) ->
     except Exception:
         # Never echo the upstream error: the request URL carries the API key.
         raise Error("YouTube search isn't working right now", 502)
+    # YouTube escapes the names it finds as if they were HTML: "Don&#39;t".
     return [{
         "video_id": item["id"]["videoId"],
-        "title": item["snippet"]["title"],
-        "channel": item["snippet"]["channelTitle"],
+        "title": html.unescape(item["snippet"]["title"]),
+        "channel": html.unescape(item["snippet"]["channelTitle"]),
         "thumbnail": item["snippet"]["thumbnails"].get("default", {}).get("url"),
     } for item in data.get("items", []) if item.get("id", {}).get("videoId")]

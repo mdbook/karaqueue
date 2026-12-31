@@ -201,6 +201,28 @@ def test_cache_drops_the_least_recently_played(tmp_path):
     assert sorted(p.name for p in tmp_path.iterdir()) == ["aaaaaaaaaaa.mp4", "ccccccccccc.mp4"]
 
 
+def test_queueing_a_downloaded_song_keeps_it_from_being_trimmed_before_its_turn(tmp_path, monkeypatch):
+    monkeypatch.setenv("KARAQUEUE_DOWNLOADS_DIR", str(tmp_path / "dl"))
+    monkeypatch.setenv("KARAQUEUE_YTDLP", "/bin/false")
+    made = []
+    monkeypatch.setattr("karaqueue.app.Downloads", lambda *a: made.append(Downloads(*a)) or made[-1])
+    client = TestClient(create_app(Store()))
+    room = client.post("/api/rooms", json={"name": "Friday"}).json()
+    code, host = room["code"], {"Authorization": "Bearer " + room["host_token"]}
+    singer = client.post(f"/api/rooms/{code}/singers", json={"name": "Alex"}).json()["singer_id"]
+    client.get("/api/config")  # sets up the downloads folder
+    for video, age in (("queuedsong1", 900), ("nobodywants", 500)):
+        path = tmp_path / "dl" / (video + ".mp4")
+        path.write_bytes(b"12345")
+        os.utime(path, (time.time() - age, time.time() - age))
+    assert client.post(f"/api/rooms/{code}/songs", headers=host, json={
+        "title": "Africa", "artist": "Toto", "video": "queuedsong1", "singer_id": singer}).status_code == 200
+    (tmp_path / "dl" / "newdownload.mp4").write_bytes(b"12345")
+    made[-1].max_bytes = 10
+    made[-1]._trim()
+    assert sorted(p.name for p in (tmp_path / "dl").glob("*.mp4")) == ["newdownload.mp4", "queuedsong1.mp4"]
+
+
 def test_songs_saved_from_youtube_join_the_library_for_good(tmp_path, monkeypatch):
     songs = tmp_path / "songs"
     songs.mkdir()

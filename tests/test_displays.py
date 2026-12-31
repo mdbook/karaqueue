@@ -297,6 +297,137 @@ for (const leader of ["first-screen", "second-screen"]) {
 
 
 @pytest.mark.skipif(not shutil.which("node"), reason="needs node")
+def test_a_screen_says_when_a_songs_file_is_gone_and_starts_it_once_its_back():
+    page = (STATIC / "screen.html").read_text()
+    card = page[page.index("  let playError = null;"):page.index("  // 101 and 150")]
+    sync = page[page.index("  function deckFor"):page.index("  setInterval(() => { if (playing()) report()")]
+    script = """
+const assert = require("assert/strict");
+const VIDEO_LAYOUTS = ["split", "video", "confidence"], display = { layout: "video" };
+const classes = new Set(), body = { dataset: {}, classList: {
+  contains: (c) => classes.has(c), toggle: (c, on) => { if (on) classes.add(c); else classes.delete(c); } } };
+const card = { hidden: true, textContent: "" }, $ = () => card, applyAudio = () => {}, send = (msg) => { said = msg; };
+let state = null, deck = null, loadedSong = null, pausedByLayout = false, syncs = 0, said = null, player = null;
+let mic = null, micState = "off", rec = null, playerRetry = null;
+const sendClock = () => {}, showTime = () => null, catchUp = () => {};
+let calls = [], doing = "idle";
+const youtube = {}, file = { kind: "file", prepare: async () => {}, state: () => doing, time: () => 0, duration: () => 1,
+  load: (np) => { calls.push("load " + np.file); doing = "playing"; }, play: () => { calls.push("play"); doing = "playing"; },
+  pause: () => { calls.push("pause"); doing = "paused"; }, stop: () => { calls.push("stop"); doing = "idle"; } };
+""" + card + sync + """
+const update = async (np, layout = "video") => { display.layout = layout; state = { now_playing: np }; showStuck(); calls = []; await syncVideo(); };
+const here = { id: 1, media: "a.mp4", file: "/media/a.mp4" }, lost = { id: 1, media: "a.mp4", missing: true };
+(async () => {
+  // Gone before its turn: the TV and the host's panel both say so. A screen without a video has nothing to say.
+  await update(lost, "queue");
+  assert.equal(card.hidden, true);
+  await update(lost);
+  assert.equal(card.hidden, false);
+  assert.match(card.textContent, /can't find this song's file/);
+  assert.equal(said.state, "error");
+  assert.match(said.reason, /can't find this song's file/);
+  // The drive comes back, so the song starts after all.
+  await update(here);
+  assert.equal(card.hidden, true);
+  assert.deepEqual(calls, ["load /media/a.mp4"]);
+  // Gone while it plays: left alone, also after a look at the queue.
+  await update(lost);
+  assert.deepEqual([calls, doing, card.hidden], [[], "playing", true]);
+  await update(lost, "queue");
+  await update(lost);
+  assert.deepEqual([calls, doing, card.hidden], [["play"], "playing", true]);
+  // The player gave up on it: when the file is back it starts over instead of sitting there.
+  cantPlay();
+  await update(lost);
+  assert.match(card.textContent, /can't find this song's file/);
+  await update(here);
+  assert.deepEqual([calls, card.hidden], [["load /media/a.mp4"], true]);
+  // The show moves on to a song that's fine.
+  await update({ id: 2, media: "b.mp4", missing: true });
+  assert.equal(card.hidden, false);
+  await update({ id: 3, media: "c.mp4", file: "/media/c.mp4" });
+  assert.deepEqual([calls, card.hidden], [["load /media/c.mp4"], true]);
+})().catch((e) => { console.error(e); process.exit(1); });
+"""
+    done = subprocess.run(["node", "-e", script], capture_output=True, text=True, timeout=30)
+    assert done.returncode == 0, done.stderr
+
+
+@pytest.mark.skipif(not shutil.which("node"), reason="needs node")
+def test_open_pages_pick_up_a_new_join_address():
+    screen, host = (STATIC / "screen.html").read_text(), (STATIC / "host.html").read_text()
+    tv = screen[screen.index("  // The room was ended or never existed"):screen.index("  // ---- The tap-to-start overlay")]
+    panel = host[host.index("  let castRequest = null"):host.index("  async function loadConfig()")] \
+        + host[host.index('  $("copy-guest").onclick'):host.index("  loadConfig();\n  // Live mic meters")]
+    script = """
+const assert = require("assert/strict");
+const settle = async () => { for (let i = 0; i < 12; i++) await new Promise((r) => setImmediate(r)); };
+let home = "http://192.168.1.5:8000", down = false, asked = 0, timers = [], tries = 0;
+const info = () => ({ home, link: home + "/r/ROOM22", local: home.includes("localhost"), qr_svg: "QR for " + home });
+const setInterval = (fn, ms) => timers.push([fn, ms]);
+const later = async () => { for (const [fn, ms] of timers) { assert.ok(ms <= 60000); fn(); } await settle(); };
+const elements = {}, $ = (id) => elements[id] = elements[id] || { hidden: true, textContent: "" };
+const code = "ROOM22", base = "/rooms/ROOM22", flash = () => {}, act = (fn) => fn, copyText = async (text) => { copied = text; };
+let copied = null;
+
+async function onTheTv() {
+  const roomHeaders = () => ({}), fetch = async () => { asked++; if (down) throw new Error("offline"); return { ok: true, json: async () => info() }; };
+  $("join-scan").textContent = "Scan to add a song";
+""" + tv + """
+  await settle();
+  assert.equal($("qr").innerHTML, "QR for http://192.168.1.5:8000");
+  down = true; // the server restarts
+  await later();
+  assert.equal($("join-url").textContent, "192.168.1.5:8000");
+  down = false;
+  home = "http://localhost:8000";
+  await later();
+  assert.match($("join-scan").textContent, /open at localhost/);
+  home = "https://quiet-river.trycloudflare.com"; // the tunnel is up
+  await later();
+  assert.equal($("qr").innerHTML, "QR for https://quiet-river.trycloudflare.com");
+  assert.equal($("join-url").textContent, "quiet-river.trycloudflare.com");
+  assert.equal($("join-scan").textContent, "Scan to add a song");
+  $("gone").hidden = false; // the room ended: nothing left to ask
+  asked = 0;
+  await later();
+  assert.equal(asked, 0);
+}
+
+async function onTheHostPage() {
+  timers = [];
+  home = "http://192.168.1.5:8000";
+  const api = async () => info(), requests = [], monitors = [];
+  let guestUrl = "", screenUrl = "";
+  class PresentationRequest {
+    constructor([url]) { if (!url.startsWith("https:")) throw new Error("SecurityError"); requests.push(url); }
+    async getAvailability() { return { value: true }; }
+  }
+  const window = { PresentationRequest, isSecureContext: true, getScreenDetails() {},
+    screen: { isExtended: false, addEventListener: (_, fn) => monitors.push(fn) } };
+  const document = { querySelectorAll: () => [] };
+  $("cast").hidden = true;
+""" + panel + """
+  await settle();
+  assert.equal($("cast").hidden, true); // no casting to a plain http address
+  home = "https://quiet-river.trycloudflare.com";
+  await later();
+  await later();
+  assert.equal($("invite-qr").innerHTML, "QR for https://quiet-river.trycloudflare.com");
+  assert.equal(screenUrl, "https://quiet-river.trycloudflare.com/r/ROOM22/screen");
+  await $("copy-guest").onclick();
+  assert.equal(copied, "https://quiet-river.trycloudflare.com/r/ROOM22");
+  assert.deepEqual(requests, ["https://quiet-river.trycloudflare.com/r/ROOM22/screen"]); // once per address
+  assert.equal($("cast").hidden, false);
+  assert.equal(monitors.length, 1);
+}
+onTheTv().then(onTheHostPage).then(() => process.exit(0), (e) => { console.error(e); process.exit(1); });
+"""
+    done = subprocess.run(["node", "-e", script], capture_output=True, text=True, timeout=30)
+    assert done.returncode == 0, done.stderr
+
+
+@pytest.mark.skipif(not shutil.which("node"), reason="needs node")
 def test_a_screen_whose_connection_drops_sends_the_songs_end_and_its_recording_again():
     page = (STATIC / "screen.html").read_text()
     uploads = page[page.index("  // Keeps trying until"):page.index("  // Record the song that's on")]

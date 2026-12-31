@@ -1,5 +1,6 @@
 import errno
 import json
+import os
 from pathlib import Path
 
 import pytest
@@ -161,6 +162,28 @@ def test_a_song_folder_that_cant_be_read_keeps_its_fixes_and_the_server_starts(t
         assert store.library_edits() == {"Toto - Africa.mp4": ("Fixed", "")}
     # Once the folder is back, so is the fix.
     assert names(admin_client(monkeypatch, tmp_path, store)) == {"Toto - Africa.mp4": ("Fixed", True)}
+
+
+def test_a_song_whose_file_name_isnt_utf8_can_be_fixed_and_deleted(tmp_path, monkeypatch):
+    pop = tmp_path / "Pop"
+    pop.mkdir()
+    try:
+        with open(os.fsencode(pop) + b"/Beyonc\xe9 - Halo.mp3", "wb") as f:  # from an old Windows PC
+            f.write(b"1")
+    except OSError:
+        pytest.skip("this disk only takes UTF-8 names")
+    store = Store()
+    client = admin_client(monkeypatch, tmp_path, store)
+    folder = client.post("/api/admin/library/folders", json={"value": str(pop)}).json()["places"][0]["path"]
+    [song] = client.get("/api/admin/library/songs").json()["songs"]
+    assert (song["title"], song["artist"], song["edited"]) == ("Halo", "Beyonc\u00e9", False)
+    preview = client.post("/api/admin/library/rules/preview", json={"folder": folder, "pattern": "{artist} - {title}"}).json()
+    assert preview["examples"][0]["file"] == "Beyonc\u00e9 - Halo.mp3"
+    assert client.patch("/api/admin/library/songs", json={"id": song["id"], "title": "Halo (Live)"}).status_code == 200
+    again = admin_client(monkeypatch, tmp_path, store)  # the fix is kept
+    assert names(again) == {song["id"]: ("Halo (Live)", True)}
+    assert again.delete("/api/admin/library/songs", params={"id": song["id"]}).status_code == 200
+    assert os.listdir(pop) == [] and store.library_edits() == {}
 
 
 def test_downloaded_songs_are_listed_by_name_and_deleted_one_at_a_time(tmp_path, monkeypatch):

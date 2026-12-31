@@ -14,6 +14,7 @@ import shutil
 import subprocess
 import threading
 import time
+import unicodedata
 import urllib.parse
 import urllib.request
 import zipfile
@@ -29,10 +30,34 @@ AUDIO_TYPES = {".mp3": "audio/mpeg", ".m4a": "audio/mp4", ".ogg": "audio/ogg", "
                ".flac": "audio/flac"}
 # "(Karaoke Version)", "[Karaoke]", "(With Lyrics)" and friends add nothing to a title.
 NOISE = re.compile(r"\s*[\(\[][^\)\]]*(karaoke|lyrics|instrumental|version|hd)[^\)\]]*[\)\]]", re.I)
-# Disc codes from karaoke libraries, like "SC8123-05" or "SF001-01".
-DISC = re.compile(r"^[A-Z]{1,5}\s?\d[\w-]*$", re.I)
+# Disc codes from karaoke libraries, like "SC8123-05", "SF001-01" or "SC8123". A short number needs its
+# track number, since U2, UB40 and Blink 182 are bands.
+DISC = re.compile(r"^[A-Z]{1,5}(\s?\d\w*-\d[\w-]*|\d{3}[\w-]*)$", re.I)
 # The " [dQw4w9WgXcQ]" yt-dlp and saved YouTube songs end with.
 VIDEO_TAG = re.compile(r"\s*\[[A-Za-z0-9_-]{11}\]$")
+# What nobody types the same way twice: phones put in curly apostrophes, file names mostly have straight ones.
+APOSTROPHES = dict.fromkeys(map(ord, "'\u2019\u2018\u02bc`\u00b4"))
+# How Python spells a byte in a file name that isn't UTF-8, from the days before it.
+OLD_BYTE = re.compile("[\udc80-\udcff]")
+
+
+def folded(text: str) -> str:
+    """Text the way a search compares it: no apostrophes, accents or capitals. File names copied from
+    a Mac can spell é as an e with a loose accent after it, which looks the same and isn't."""
+    text = unicodedata.normalize("NFKD", text.translate(APOSTROPHES)).casefold()
+    return text if text.isascii() else "".join(c for c in text if not unicodedata.combining(c))
+
+
+def plain(path: str) -> str:
+    """A path that can go in a reply or the database, and still tells every file apart. Only names
+    that aren't UTF-8 change."""
+    return path.encode(errors="backslashreplace").decode()
+
+
+def shown(name: str) -> str:
+    """A file name for people to read. One that isn't UTF-8 most likely comes from an old Windows PC."""
+    name = OLD_BYTE.sub(lambda m: bytes([ord(m[0]) & 0xFF]).decode("cp1252", "replace"), name)
+    return name.encode(errors="replace").decode()
 
 
 def parse(name: str) -> tuple:
@@ -183,10 +208,13 @@ def file_there(path: Path) -> bool:
         return False
 
 
+PATIENCE = 0.5  # seconds a request waits for a new look at the folders before it goes by the last one
+
+
 class Library:
     """One or more folders of songs. With one folder a song's id is its path inside it; with
     several it's "<folder name>/<path>", and an old bare path still finds its song."""
-    # ponytail: rescans every folder at most once a minute and searches in memory.
+    # ponytail: looks through every folder again at most once a minute, and searches in memory.
     # Fine for tens of thousands of files; add a proper index if libraries get bigger.
     def __init__(self, roots: str, rescan_after: float = 60, ffmpeg: Optional[str] = "ffmpeg",
                  edits: Optional[dict] = None, rules: Optional[dict] = None,
@@ -205,8 +233,9 @@ class Library:
         self.set_rules(rules or {})
         self.entries: dict = {}
         self.by_rel: dict = {}
+        self.zips: dict = {}  # zip file -> (its size and time, what zip_pair said), so only new ones get opened
         self.scanned = 0.0
-        self.lock = threading.Lock()
+        self.lock = threading.Lock()  # held while looking through the folders, and to change what's listed
 
     def _convert_edits(self) -> None:
         """Move fixes saved by song id, as older versions did, to the song's file. An id is read the
@@ -248,59 +277,102 @@ class Library:
     def guess(self, root: Path, rel: str) -> tuple:
         """(title, artist) for a file, from its folder's naming rule or else from its name."""
         rule = self.rules.get(str(root))
+        rel = shown(rel)
         return (rule and by_rule(rule[1], rel)) or parse(rel.rpartition("/")[2])
 
     def _scan(self) -> None:
+        """Have a list that's at most about a minute old. Only the first look, or one somebody asked for
+        (`scanned` back at 0), is always waited for. A later one can take a while on a network drive, and
+        the song that's on can't wait for that: the last list does until the new one is there."""
+        if not self.scanned:
+            with self.lock:
+                if not self.scanned:
+                    self._look()
+        elif self._old() and not self.lock.locked():
+            look = threading.Thread(target=self._look_again, name="library", daemon=True)
+            look.start()
+            look.join(PATIENCE)
+
+    def _old(self) -> bool:
+        return time.monotonic() - self.scanned >= self.rescan_after
+
+    def _look_again(self) -> None:
         with self.lock:
-            if time.monotonic() - self.scanned < self.rescan_after and self.scanned:
-                return
-            self._convert_edits()
-            entries, by_rel = {}, {}
-            several = len(self.folders) > 1
-            for folder in self.folders:
-                root, prefix = folder["root"], folder["key"] + "/" if several else ""
-                for here, dirs, files in os.walk(root):
-                    dirs[:] = [d for d in dirs if not d.startswith(".")]
-                    here = Path(here)
-                    cdgs = {Path(n).stem.lower(): n for n in files if n.lower().endswith(".cdg")}
-                    for name in files:
-                        suffix = Path(name).suffix.lower()
-                        if name.startswith("."):
-                            continue
-                        entry = None
-                        if suffix in PLAYABLE:
-                            entry = {"kind": "file"}
-                            cdg = cdgs.get(Path(name).stem.lower()) if suffix in CDG_AUDIO else None
-                            if cdg:
-                                entry = {"kind": "cdg", "cdg": here / cdg}
-                        elif suffix in CONVERT and self.ffmpeg:
-                            entry = {"kind": "convert"}
-                        elif suffix == ".zip":
-                            pair = zip_pair(here / name)
-                            if pair:
-                                entry = {"kind": "zip", "audio": pair[0], "cdg": pair[1]}
-                        if entry is None:
-                            continue
-                        rel = (here / name).relative_to(root).as_posix()
-                        try:
-                            size = (here / name).stat().st_size + (entry["cdg"].stat().st_size if entry["kind"] == "cdg" else 0)
-                        except OSError:
-                            continue
-                        title, artist = self.edits.get(str(here / name)) or self.guess(root, rel)
-                        entries[prefix + rel] = {"id": prefix + rel, "title": title, "artist": artist,
-                                                 "folder": folder["key"], "root": root, "path": here / name,
-                                                 "bytes": size, **entry}
-                        by_rel.setdefault(rel, prefix + rel)
-            self.entries, self.by_rel = entries, by_rel
+            if self._old():
+                self._look()
+
+    def _look(self) -> None:
+        """Go through the folders and list what's there. Called with the lock held."""
+        asked = self.scanned
+        self._convert_edits()
+        entries, by_rel, zips = {}, {}, {}
+        several = len(self.folders) > 1
+        for folder in self.folders:
+            root, prefix = folder["root"], folder["key"] + "/" if several else ""
+            for here, dirs, files in os.walk(root):
+                dirs[:] = [d for d in dirs if not d.startswith(".")]
+                here = Path(here)
+                cdgs = {Path(n).stem.lower(): n for n in files if n.lower().endswith(".cdg")}
+                for name in files:
+                    suffix = Path(name).suffix.lower()
+                    if name.startswith("."):
+                        continue
+                    entry = None
+                    if suffix in PLAYABLE:
+                        entry = {"kind": "file"}
+                        cdg = cdgs.get(Path(name).stem.lower()) if suffix in CDG_AUDIO else None
+                        if cdg:
+                            entry = {"kind": "cdg", "cdg": here / cdg}
+                    elif suffix in CONVERT and self.ffmpeg:
+                        entry = {"kind": "convert"}
+                    elif suffix == ".zip":
+                        pair = self._zip_pair(here / name, zips)
+                        if pair:
+                            entry = {"kind": "zip", "audio": pair[0], "cdg": pair[1]}
+                    if entry is None:
+                        continue
+                    rel = (here / name).relative_to(root).as_posix()
+                    try:
+                        size = (here / name).stat().st_size + (entry["cdg"].stat().st_size if entry["kind"] == "cdg" else 0)
+                    except OSError:
+                        continue
+                    file = plain(str(here / name))
+                    title, artist = self.edits.get(file) or self.guess(root, rel)
+                    rel = plain(rel)
+                    entries[prefix + rel] = self._findable({
+                        "id": prefix + rel, "title": title, "artist": artist, "folder": folder["key"], "root": root,
+                        "path": here / name, "file": file, "bytes": size, **entry})
+                    by_rel.setdefault(rel, prefix + rel)
+        self.entries, self.by_rel, self.zips = entries, by_rel, zips
+        if self.scanned == asked:  # not if another look was asked for meanwhile
             self.scanned = time.monotonic()
+
+    def _zip_pair(self, path: Path, zips: dict) -> Optional[tuple]:
+        """zip_pair(), without opening a zip that hasn't changed since the last look: on a network drive
+        that takes longer than everything else together."""
+        try:
+            now = path.stat()
+        except OSError:
+            return None
+        mark = (now.st_size, now.st_mtime_ns)
+        old = self.zips.get(path)
+        pair = old[1] if old and old[0] == mark else zip_pair(path)
+        if pair:  # one that couldn't be read gets another try next time
+            zips[path] = (mark, pair)
+        return pair
+
+    @staticmethod
+    def _findable(entry: dict) -> dict:
+        """The entry, with the text searches look through."""
+        entry["text"] = folded(entry["title"] + " " + entry["artist"] + " " + entry["id"])
+        return entry
 
     def search(self, query: str, limit: int = 25) -> list:
         self._scan()
-        words = query.lower().split()
+        words = folded(query).split()
         if not words:
             return []
-        hits = [e for e in self.entries.values()
-                if all(w in (e["title"] + " " + e["artist"] + " " + e["id"]).lower() for w in words)]
+        hits = [e for e in self.entries.values() if all(w in e["text"] for w in words)]
         hits.sort(key=lambda e: (e["artist"].lower(), e["title"].lower()))
         return [{"id": e["id"], "title": e["title"], "artist": e["artist"]} for e in hits[:limit]]
 
@@ -309,13 +381,12 @@ class Library:
     def songs(self, query: str = "", offset: int = 0, limit: int = 100) -> dict:
         """Every song matching `query` (all of them when it's empty), a page at a time."""
         self._scan()
-        words = query.lower().split()
-        hits = [e for e in self.entries.values()
-                if all(w in (e["title"] + " " + e["artist"] + " " + e["id"] + " " + e["kind"]).lower() for w in words)]
+        words = folded(query).split()
+        hits = [e for e in self.entries.values() if all(w in e["text"] + " " + e["kind"] for w in words)]
         hits.sort(key=lambda e: (e["artist"].lower(), e["title"].lower(), e["id"]))
         return {"total": len(hits), "songs": [
             {"id": e["id"], "title": e["title"], "artist": e["artist"], "kind": e["kind"], "folder": e["folder"],
-             "bytes": e["bytes"], "edited": str(e["path"]) in self.edits} for e in hits[offset:offset + limit]]}
+             "bytes": e["bytes"], "edited": e["file"] in self.edits} for e in hits[offset:offset + limit]]}
 
     def folder_stats(self) -> list:
         self._scan()
@@ -334,32 +405,34 @@ class Library:
         mine = sorted((e for e in self.entries.values() if str(e["root"]) == path), key=lambda e: e["id"])
         fits, examples, misses = 0, [], []
         for entry in mine:
-            rel = entry["path"].relative_to(entry["root"]).as_posix()
+            rel = shown(entry["path"].relative_to(entry["root"]).as_posix())
             found = by_rule(rule, rel)
             if found is None:
                 misses.append(rel)
                 continue
             fits += 1
             if len(examples) < limit:
-                examples.append({"file": rel, "title": found[0], "artist": found[1], "edited": str(entry["path"]) in self.edits})
+                examples.append({"file": rel, "title": found[0], "artist": found[1], "edited": entry["file"] in self.edits})
         # A file the rule doesn't fit keeps the name KaraQueue guesses from it.
         return {"songs": len(mine), "fits": fits, "examples": examples, "misses": misses[:5]}
 
     def rename(self, song: str, title: Optional[str], artist: str = "") -> dict:
         """Fix a song's title and artist (title None goes back to what the file name says)."""
-        entry = self.get(song)
-        if entry is None:
-            raise KeyError(song)
-        if title is None:
-            self.edits.pop(str(entry["path"]), None)
-            title, artist = self.guess(entry["root"], entry["path"].relative_to(entry["root"]).as_posix())
-        else:
-            self.edits[str(entry["path"])] = (title, artist)
-        entry["title"], entry["artist"] = title, artist
-        return entry
+        self._scan()
+        with self.lock:  # a look that's under way would put the old name back
+            entry = self._find(song)
+            if entry is None:
+                raise KeyError(song)
+            if title is None:
+                self.edits.pop(entry["file"], None)
+                title, artist = self.guess(entry["root"], entry["path"].relative_to(entry["root"]).as_posix())
+            else:
+                self.edits[entry["file"]] = (title, artist)
+            entry["title"], entry["artist"] = title, artist
+            return self._findable(entry)
 
     def delete(self, song: str) -> Optional[str]:
-        """Delete a song's file (and its lyrics file). Returns the path it had, or None if unknown."""
+        """Delete a song's file (and its lyrics file). Returns what its fix was saved under, or None if unknown."""
         entry = self.get(song)
         if entry is None:
             return None
@@ -368,8 +441,8 @@ class Library:
             entry["cdg"].unlink(missing_ok=True)
         with self.lock:
             self.entries.pop(entry["id"], None)
-            self.edits.pop(str(entry["path"]), None)
-        return str(entry["path"])
+            self.edits.pop(entry["file"], None)
+        return entry["file"]
 
     def counts(self, rescan: bool = False) -> dict:
         """How many songs of each kind the library has, for the admin page."""
@@ -385,7 +458,14 @@ class Library:
         if not rel:
             return None
         self._scan()
-        return self.entries.get(rel) or self.entries.get(self.by_rel.get(rel, ""))
+        return self._find(rel)
+
+    def _find(self, rel: str) -> Optional[dict]:
+        found = self.entries.get(rel) or self.entries.get(self.by_rel.get(rel, ""))
+        if found is None and len(self.folders) == 1:
+            # Queued while there was another folder too, so it still has this one's name in front.
+            found = self.entries.get(rel.removeprefix(self.folders[0]["key"] + "/"))
+        return found
 
     @staticmethod
     def _inside(root: Path, path: Path) -> Optional[Path]:

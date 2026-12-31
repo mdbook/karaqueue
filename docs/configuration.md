@@ -41,7 +41,7 @@ Apart from the ones marked "set at startup only", you can also change any of the
 | `KARAQUEUE_SAVES_PER_HOUR` | `10` | YouTube songs one room's host can save into the library in an hour. Admins aren't limited. |
 | `KARAQUEUE_SAVE_MAX_MB` | `500` | Songs bigger than this aren't saved. |
 | `KARAQUEUE_DOWNLOADS_DIR` | (none) | A folder to keep downloaded YouTube songs in. Turns on yt-dlp, see below. |
-| `KARAQUEUE_DOWNLOADS_MAX_GB` | `10` | How big the downloads folder can get. The songs played longest ago go first. |
+| `KARAQUEUE_DOWNLOADS_MAX_GB` | `10` | How big the downloads folder can get. The songs played or queued longest ago go first. |
 | `KARAQUEUE_DOWNLOADS_SONG_MB` | `500` | How big one downloaded song can be, in megabytes. A download that gets bigger is stopped and deleted. |
 | `KARAQUEUE_DOWNLOADS_PER_HOUR` | `200` | How many songs that aren't on the server yet one room can download in an hour. Songs past that still go in the queue and download later, or play from YouTube's player when their turn comes. |
 | `KARAQUEUE_SONG_LOOKUP` | `musicbrainz` | Where Look up finds a song's real title and artist on the admin page. `off` means the server never asks anyone. |
